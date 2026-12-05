@@ -61,13 +61,14 @@ static const Platform platforms[] = {
     { "GBA", "gba", "roms/gba", "gba rom", " gba ", "\\b(gba|game ?boy advance)\\b", "tinyhat-emulate", 64 * MB },
     { "Sega Genesis", "genesis", "roms/genesis", "sega genesis rom", " md gen smd bin ", "\\b(genesis|mega ?drive)\\b", "tinyhat-emulate", 32 * MB },
     { "C64", "c64", "roms/c64", "c64 game", " d64 d71 d81 g64 prg t64 tap crt p00 ", "\\b(commodore ?64|c64)\\b", "tinyhat-emulate", 16 * MB },
-    { "DOS", "dos", "roms/DOS", "dos game", " exe com bat iso img cue ", "\\b(dos|ms-?dos)\\b", "tinyhat-dosbox", 512 * MB },
+    { "DOS", "dos", "roms/DOS", "DOS download", " exe com bat iso img cue ", "\\b(dos|ms-?dos)\\b", "tinyhat-dosbox", 512 * MB },
     { "TIC-80", "tic80", "roms/tic80", "tic-80 game", " tic tic80 ", "\\b(tic-?80)\\b", "tic80", 16 * MB },
     { "NES", "nes", "roms/NES", "nes rom", " nes fds unf unif ", "\\b(nes|famicom|nintendo entertainment system)\\b", "tinyhat-emulate", 8 * MB },
     { "Sega Master System", "sms", "roms/sms", "sega master system rom", " sms gg ", "\\b(master ?system|sms|game ?gear)\\b", "tinyhat-emulate", 8 * MB },
     { "CHIP-8", "chip8", "roms/chip8", "chip-8 rom", " ch8 c8 sc8 xo8 ", "\\b(chip-?8|super-?chip|xo-?chip|octo)\\b", "octo-run", MB },
     { "ZX Spectrum", "zx", "roms/zx", "zx spectrum game", " tap tzx z80 sna szx dsk trd scl ", "\\b(zx ?spectrum|speccy)\\b", "tinyhat-emulate", 16 * MB },
     { "WINE", "wine", "roms/wine", "WIN32", " exe ", "\\b(windows|win32|wine)\\b", "wine", 512 * MB },
+    { "WINE", "wine", "roms/wine", "WIN64", " exe ", "\\b(windows|win64|wine)\\b", "wine", 512 * MB },
 };
 
 static const int radio_order[] = { 3, 4, 1, 6, 2, 7, 0, 5, 8, 9, 10 };
@@ -824,7 +825,7 @@ static void itch_uploads(GPtrArray* cands, const char* html, const char* page, i
             c->page = g_strdup(page);
             c->name = g_strdup_printf("%s.%s", slug, ext);
             c->direct = ext_in(c->name, plat->exts);
-            c->score = base + (c->direct ? 50 : 0) - i;
+            c->score = base + (c->direct ? 25 : -25) - i;
             if (strstr(lower, "source"))
                 c->score -= 300;
             if (g_regex_match_simple("\\b(old|beta|demo)\\b", lower, 0, 0))
@@ -895,12 +896,12 @@ static char* itch_resolve(Candidate* cand)
     return url;
 }
 
-static void consider(GPtrArray* cands, GHashTable* seen, const char* query, const char* url)
+static void consider(GPtrArray* cands, GHashTable* seen, const char* query, const char* url, int page_score)
 {
     char *name, *raw;
     int direct, score;
     Candidate* c;
-    if (g_hash_table_contains(seen, url) || skip_host(url))
+    if (skip_host(url))
         return;
     name = url_filename(url);
     if (!name)
@@ -911,8 +912,12 @@ static void consider(GPtrArray* cands, GHashTable* seen, const char* query, cons
         return;
     }
     score = match_score(query, name);
+    if (score <= 0 && page_score > 0 && (!strcmp(plat->dir, "dos") || !strcmp(plat->dir, "wine")))
+        score = page_score / 2;
     g_free(name);
     if (score <= 0)
+        return;
+    if (g_hash_table_contains(seen, url))
         return;
     g_hash_table_add(seen, g_strdup(url));
     raw = github_raw(url);
@@ -921,6 +926,20 @@ static void consider(GPtrArray* cands, GHashTable* seen, const char* query, cons
     c->score = score + (direct ? 50 : 0);
     c->direct = direct;
     g_ptr_array_add(cands, c);
+}
+
+static int is_download_hop(const char* base, const char* url, const char* query)
+{
+    char *bh = url_host(base), *uh = url_host(url), *lower;
+    int same = bh && uh && !strcmp(bh, uh);
+    g_free(bh);
+    g_free(uh);
+    if (!same)
+        return 0;
+    lower = g_ascii_strdown(url, -1);
+    int ok = strstr(lower, "download") || strstr(lower, "/files") || strstr(lower, "/get/") || match_score(query, url) > 0;
+    g_free(lower);
+    return ok;
 }
 
 static GPtrArray* extract_links(const char* html, const char* base)
@@ -1711,6 +1730,18 @@ static void hh_search(GPtrArray* cands, const char* query)
     g_free(esc);
 }
 
+static int page_match_score(const char* html, const char* url, const char* query)
+{
+    const char *t = strstr(html, "<title>"), *te = t ? strstr(t + 7, "</title>") : NULL;
+    int score = match_score(query, url);
+    if (t && te && te > t + 7) {
+        char* title = g_strndup(t + 7, (gsize)(te - (t + 7)));
+        score = MAX(score, match_score(query, title));
+        g_free(title);
+    }
+    return score;
+}
+
 static char* search_platform(const char* query, GPtrArray** itch)
 {
     char* rom = NULL;
@@ -1740,15 +1771,34 @@ static char* search_platform(const char* query, GPtrArray** itch)
             const char* url = results->pdata[i];
             char* eff = NULL;
             GString* page;
-            consider(cands, seen, query, url);
+            consider(cands, seen, query, url, 0);
             itch_discover(cands, seen, query, url);
             status("Looking at %s (%u/%u)", url, i + 1, results->len);
             page = fetch_page(url, NULL, &eff);
             if (page) {
+                int pscore = page_match_score(page->str, eff, query);
                 GPtrArray* links = extract_links(page->str, eff);
+                int hops = 0;
                 for (guint j = 0; j < links->len; j++) {
-                    consider(cands, seen, query, links->pdata[j]);
-                    itch_discover(cands, seen, query, links->pdata[j]);
+                    const char* link = links->pdata[j];
+                    consider(cands, seen, query, link, pscore);
+                    itch_discover(cands, seen, query, link);
+                    if (pscore > 0 && hops < 3 && !strcmp(plat->dir, "dos") && is_download_hop(eff, link, query)
+                        && !g_hash_table_contains(seen, link)) {
+                        char* sub_eff = NULL;
+                        GString* sub;
+                        g_hash_table_add(seen, g_strdup(link));
+                        hops++;
+                        sub = fetch_page(link, NULL, &sub_eff);
+                        if (sub) {
+                            GPtrArray* sub_links = extract_links(sub->str, sub_eff);
+                            for (guint k = 0; k < sub_links->len; k++)
+                                consider(cands, seen, query, sub_links->pdata[k], pscore);
+                            g_ptr_array_free(sub_links, TRUE);
+                            g_string_free(sub, TRUE);
+                        }
+                        g_free(sub_eff);
+                    }
                 }
                 g_ptr_array_free(links, TRUE);
                 g_string_free(page, TRUE);
