@@ -1,4 +1,5 @@
 #!/bin/sh
+export TINYHAT_GAME=1
 notice() {
 	if command -v tinyhat-notice >/dev/null 2>&1; then
 		tinyhat-notice "$1" 6
