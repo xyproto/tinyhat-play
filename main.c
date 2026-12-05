@@ -16,7 +16,7 @@
 #define MAX_RESULTS 10
 #define MB (1024 * 1024)
 
-static GtkWidget *win, *entry, *button, *statuslbl, *setup_check;
+static GtkWidget *win, *entry, *button, *statuslbl, *setup_check, *ignore_cache_check;
 static gboolean busy = FALSE;
 static gboolean headless = FALSE;
 static int host_is(const char* host, const char* domain);
@@ -317,6 +317,8 @@ static void set_controls(gboolean active)
     gtk_widget_set_sensitive(entry, active);
     if (setup_check)
         gtk_widget_set_sensitive(setup_check, active);
+    if (ignore_cache_check)
+        gtk_widget_set_sensitive(ignore_cache_check, active);
     for (size_t i = 0; i < G_N_ELEMENTS(radios); i++)
         if (radios[i])
             gtk_widget_set_sensitive(radios[i], active);
@@ -1865,7 +1867,7 @@ static int page_match_score(const char* html, const char* url, const char* query
     return score;
 }
 
-static char* search_platform(const char* query, GPtrArray** itch, GPtrArray** fresh_results)
+static char* search_platform(const char* query, gboolean ignore_cache, GPtrArray** itch, GPtrArray** fresh_results)
 {
     char* rom = NULL;
     GPtrArray* cands = g_ptr_array_new_with_free_func(cand_free);
@@ -1880,8 +1882,9 @@ static char* search_platform(const char* query, GPtrArray** itch, GPtrArray** fr
         rom = try_candidates(cands, query);
         g_ptr_array_set_size(cands, 0);
     }
+    gboolean allow_itch = strcmp(plat->dir, "dos") && strcmp(plat->dir, "wine");
     if (!rom) {
-        GPtrArray* results = search_cache_load(query);
+        GPtrArray* results = ignore_cache ? NULL : search_cache_load(query);
         gboolean from_cache = results != NULL;
         if (!results && !ddg_blocked) {
             status("Searching DuckDuckGo for a %s game named \"%s\"", plat->name, query);
@@ -1894,7 +1897,8 @@ static char* search_platform(const char* query, GPtrArray** itch, GPtrArray** fr
             char* eff = NULL;
             GString* page;
             consider(cands, seen, query, url, 0);
-            itch_discover(cands, seen, query, url);
+            if (allow_itch)
+                itch_discover(cands, seen, query, url);
             status("Looking at %s (%u/%u)", url, i + 1, results->len);
             page = fetch_page(url, NULL, &eff);
             if (page) {
@@ -1904,7 +1908,8 @@ static char* search_platform(const char* query, GPtrArray** itch, GPtrArray** fr
                 for (guint j = 0; j < links->len; j++) {
                     const char* link = links->pdata[j];
                     consider(cands, seen, query, link, pscore);
-                    itch_discover(cands, seen, query, link);
+                    if (allow_itch)
+                        itch_discover(cands, seen, query, link);
                     if (pscore > 0 && hops < 3 && !strcmp(plat->dir, "dos") && is_download_hop(eff, link, query)
                         && !g_hash_table_contains(seen, link)) {
                         char* sub_eff = NULL;
@@ -1936,7 +1941,7 @@ static char* search_platform(const char* query, GPtrArray** itch, GPtrArray** fr
             g_ptr_array_free(results, TRUE);
         }
     }
-    if (!rom) {
+    if (!rom && allow_itch) {
         if (!*itch)
             *itch = itch_search(query);
         g_ptr_array_set_size(cands, 0);
@@ -1952,17 +1957,20 @@ static char* search_platform(const char* query, GPtrArray** itch, GPtrArray** fr
 typedef struct {
     char* query;
     gboolean run_setup;
+    gboolean ignore_cache;
 } Job;
 
 static gpointer worker(gpointer data)
 {
     Job* job = data;
-    char *query = job->query, *rom;
+    char *query = job->query, *rom = NULL;
     gboolean run_setup = job->run_setup;
+    gboolean ignore_cache = job->ignore_cache;
     const Platform* found = NULL;
     GPtrArray *itch = NULL, *fresh_results = NULL;
     g_free(job);
-    rom = find_cached(query, &found);
+    if (!ignore_cache)
+        rom = find_cached(query, &found);
     if (rom) {
         char* b = g_path_get_basename(rom);
         plat = found;
@@ -1985,10 +1993,10 @@ static gpointer worker(gpointer data)
         for (size_t i = 0; i < G_N_ELEMENTS(platforms) && !rom; i++) {
             plat = &platforms[i];
             if (available(plat))
-                rom = search_platform(query, &itch, &fresh_results);
+                rom = search_platform(query, ignore_cache, &itch, &fresh_results);
         }
     } else {
-        rom = search_platform(query, &itch, &fresh_results);
+        rom = search_platform(query, ignore_cache, &itch, &fresh_results);
     }
     if (itch)
         g_ptr_array_free(itch, TRUE);
@@ -2039,6 +2047,8 @@ static void on_play(GtkWidget* w, gpointer data)
     job->query = trimmed;
     job->run_setup = !strcmp(plat->dir, "dos") && setup_check
         && gtk_check_button_get_active(GTK_CHECK_BUTTON(setup_check));
+    job->ignore_cache = ignore_cache_check
+        && gtk_check_button_get_active(GTK_CHECK_BUTTON(ignore_cache_check));
     busy = TRUE;
     set_controls(FALSE);
     g_thread_unref(g_thread_new("tinyhat-play", worker, job));
@@ -2448,6 +2458,8 @@ int main(int argc, char** argv)
     gtk_check_button_set_active(GTK_CHECK_BUTTON(setup_check), TRUE);
     gtk_widget_set_visible(setup_check, FALSE);
     gtk_box_append(GTK_BOX(box), setup_check);
+    ignore_cache_check = gtk_check_button_new_with_label("Ignore previous searches");
+    gtk_box_append(GTK_BOX(box), ignore_cache_check);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(radios[0]), TRUE);
     entry = gtk_entry_new();
     g_signal_connect(entry, "activate", G_CALLBACK(on_play), NULL);
