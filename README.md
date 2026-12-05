@@ -11,6 +11,8 @@ Included programs:
 * `tinyhat-play`, the GTK4 search and download window. `tinyhat-play --choose TITLE` shows a searchable list of the lines on stdin and prints the chosen one, which `tinyhat-emulate` uses for picking games.
 * `tinyhat-emulate`, which starts a game for one of the supported platforms, or lets you pick one from `~/roms/PLATFORM` and USB sticks: `tinyhat-emulate nes|snes|genesis|sms|gba|c64|zx [game]`.
 * `tinyhat-retro`, a small SDL3 libretro frontend, used for the NES, Genesis, Master System and ZX Spectrum cores, with gamepad support.
+  Keyboard: the arrow keys, `,` or Space for B, `L` for A, `K` for Y, `.` for X, `I` and `O` for L and R, Enter for Start and Right Shift for Select.
+  Genesis: `,` `L` `-` for A, B and C (`/` on US keyboards), `K` `.` `I` for X, Y and Z and Right Shift for Mode. Master System: `,` and `L` for 1 and 2.
 
 ## Building
 
