@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <glib/gstdio.h>
 #include <gtk/gtk.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +16,7 @@
 #define MAX_RESULTS 10
 #define MB (1024 * 1024)
 
-static GtkWidget *win, *entry, *button, *statuslbl;
+static GtkWidget *win, *entry, *button, *statuslbl, *setup_check;
 static gboolean busy = FALSE;
 static gboolean headless = FALSE;
 static int host_is(const char* host, const char* domain);
@@ -233,6 +234,16 @@ static void index_add(const char* query, const char* rom, const Platform* p)
     g_free(key);
 }
 
+static void search_cache_save(const char* query, GPtrArray* results);
+static int dos_file_ok(const char* path);
+
+typedef struct {
+    char* rom;
+    char* query;
+    gboolean run_setup;
+    GPtrArray* search_results;
+} Launch;
+
 static char* find_cached(const char* query, const Platform** found_plat)
 {
     char* best_path = NULL;
@@ -304,12 +315,48 @@ static void set_controls(gboolean active)
         return;
     gtk_widget_set_sensitive(button, active);
     gtk_widget_set_sensitive(entry, active);
+    if (setup_check)
+        gtk_widget_set_sensitive(setup_check, active);
     for (size_t i = 0; i < G_N_ELEMENTS(radios); i++)
         if (radios[i])
             gtk_widget_set_sensitive(radios[i], active);
 }
 
-static gboolean spawn_game(const char* rom, GError** err)
+static char* find_dos_setup(const char* rom)
+{
+    char* dir = g_path_get_dirname(rom);
+    GDir* d = g_dir_open(dir, 0, NULL);
+    const char* n;
+    char* found = NULL;
+    static const char* names[] = { "setup", "setsound", "sndsetup", "sound", "install", "config" };
+    if (!d) {
+        g_free(dir);
+        return NULL;
+    }
+    while ((n = g_dir_read_name(d)) && !found) {
+        char *p = g_build_filename(dir, n, NULL), *st, ns[64];
+        if (!ext_in(n, " exe com bat ") || !dos_file_ok(p)) {
+            g_free(p);
+            continue;
+        }
+        st = stem(n);
+        norm(st, ns, sizeof(ns));
+        g_free(st);
+        for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
+            if (!strcmp(ns, names[i])) {
+                found = p;
+                p = NULL;
+                break;
+            }
+        }
+        g_free(p);
+    }
+    g_dir_close(d);
+    g_free(dir);
+    return found;
+}
+
+static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
 {
     char* argv[4];
     if (!rom)
@@ -330,7 +377,14 @@ static gboolean spawn_game(const char* rom, GError** err)
         return ok;
     } else if (!strcmp(plat->launcher, "tinyhat-dosbox")) {
         char* found = g_find_program_in_path("tinyhat-dosbox");
+        char* setup = run_setup ? find_dos_setup(rom) : NULL;
         argv[0] = found ? "tinyhat-dosbox" : "dosbox-x";
+        if (setup && strcmp(setup, rom)) {
+            argv[1] = setup;
+            argv[2] = NULL;
+            g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);
+        }
+        g_free(setup);
         g_free(found);
         argv[1] = (char*)rom;
         argv[2] = NULL;
@@ -358,22 +412,39 @@ static void notify(const char* summary, const char* body)
     g_object_unref(bus);
 }
 
+static void launch_free(Launch* l)
+{
+    if (!l)
+        return;
+    g_free(l->rom);
+    g_free(l->query);
+    if (l->search_results)
+        g_ptr_array_free(l->search_results, TRUE);
+    g_free(l);
+}
+
 static gboolean launch_idle(gpointer data)
 {
+    Launch* l = data;
     GError* err = NULL;
-    if (!data) {
+    if (!l || !l->rom) {
+        launch_free(l);
         set_controls(TRUE);
         return G_SOURCE_REMOVE;
     }
-    if (spawn_game(data, &err)) {
-        char* b = g_path_get_basename(data);
+    if (spawn_game(l->rom, l->run_setup, &err)) {
+        char* b = g_path_get_basename(l->rom);
         char* summary = g_strdup_printf("Starting %s", b);
         char* body = g_strdup_printf("%s game", plat->name);
+        if (l->query)
+            index_add(l->query, l->rom, plat);
+        if (l->query && l->search_results && l->search_results->len)
+            search_cache_save(l->query, l->search_results);
         notify(summary, body);
         g_free(summary);
         g_free(body);
         g_free(b);
-        g_free(data);
+        launch_free(l);
         gtk_window_destroy(GTK_WINDOW(win));
         return G_SOURCE_REMOVE;
     }
@@ -383,23 +454,33 @@ static gboolean launch_idle(gpointer data)
         g_free(m);
         g_error_free(err);
     }
-    g_free(data);
+    launch_free(l);
     set_controls(TRUE);
     return G_SOURCE_REMOVE;
 }
 
-static void finish(char* rom)
+static void finish(char* rom, const char* query, gboolean run_setup, GPtrArray* search_results)
 {
+    Launch* l = g_new0(Launch, 1);
+    l->rom = rom;
+    l->query = g_strdup(query);
+    l->run_setup = run_setup;
+    l->search_results = search_results;
     if (headless) {
         GError* err = NULL;
-        play_ok = rom && spawn_game(rom, &err);
+        play_ok = rom && spawn_game(rom, run_setup, &err);
         if (rom && !play_ok) {
             fprintf(stderr, "tinyhat-play: could not start the emulator: %s\n", err->message);
             g_error_free(err);
+        } else if (play_ok) {
+            if (query)
+                index_add(query, rom, plat);
+            if (query && search_results && search_results->len)
+                search_cache_save(query, search_results);
         }
-        g_free(rom);
+        launch_free(l);
     } else {
-        g_idle_add(launch_idle, rom);
+        g_idle_add(launch_idle, l);
     }
 }
 
@@ -1220,6 +1301,39 @@ static int tic_cart_ok(const unsigned char* d, size_t n)
     return 0;
 }
 
+static int pe_header_ok(const char* path, int want_pe)
+{
+    unsigned char b[0x40];
+    uint32_t off;
+    unsigned char sig[4] = { 0 };
+    FILE* f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    if (fread(b, 1, sizeof(b), f) < sizeof(b) || memcmp(b, "MZ", 2)) {
+        fclose(f);
+        return 0;
+    }
+    off = (uint32_t)b[0x3c] | ((uint32_t)b[0x3d] << 8) | ((uint32_t)b[0x3e] << 16) | ((uint32_t)b[0x3f] << 24);
+    if (off >= 0x40 && fseek(f, (long)off, SEEK_SET) == 0 && fread(sig, 1, 4, f) >= 2) {
+        fclose(f);
+        if (!memcmp(sig, "PE\0\0", 4))
+            return want_pe;
+        if (!memcmp(sig, "NE", 2))
+            return 0;
+        /* LE/LX are used by DOS/4GW extenders, so allow them for DOS */
+        return !want_pe;
+    }
+    fclose(f);
+    return !want_pe;
+}
+
+static int dos_file_ok(const char* path)
+{
+    if (ext_in(path, " exe "))
+        return pe_header_ok(path, 0);
+    return 1;
+}
+
 static int rom_ok(const char* path)
 {
     unsigned char b[0x110];
@@ -1252,7 +1366,9 @@ static int rom_ok(const char* path)
         return ok;
     }
     if (!strcmp(plat->dir, "wine"))
-        return !memcmp(b, "MZ", 2);
+        return pe_header_ok(path, 1);
+    if (!strcmp(plat->dir, "dos"))
+        return dos_file_ok(path);
     if (!strcmp(plat->dir, "gba"))
         return b[0xb2] == 0x96;
     if (!strcmp(plat->dir, "nes") && ext_in(path, " nes "))
@@ -1379,7 +1495,14 @@ static void dos_scan(const char* dir, int depth, const char* game, const char* q
         st = stem(n);
         norm(st, ns, sizeof(ns));
         g_free(st);
-        if (!rank || !strncmp(ns, "setup", 5) || !strncmp(ns, "install", 7)) {
+        if (!rank || !strncmp(ns, "setup", 5) || !strncmp(ns, "install", 7) || !strncmp(ns, "setsound", 8)
+            || !strncmp(ns, "sndsetup", 8) || !strncmp(ns, "catalog", 7) || !strncmp(ns, "order", 5)
+            || !strncmp(ns, "readme", 6) || !strncmp(ns, "manual", 6)) {
+            g_free(p);
+            continue;
+        }
+        if ((!strcmp(plat->dir, "wine") && !pe_header_ok(p, 1))
+            || (!strcmp(plat->dir, "dos") && !dos_file_ok(p))) {
             g_free(p);
             continue;
         }
@@ -1742,7 +1865,7 @@ static int page_match_score(const char* html, const char* url, const char* query
     return score;
 }
 
-static char* search_platform(const char* query, GPtrArray** itch)
+static char* search_platform(const char* query, GPtrArray** itch, GPtrArray** fresh_results)
 {
     char* rom = NULL;
     GPtrArray* cands = g_ptr_array_new_with_free_func(cand_free);
@@ -1759,11 +1882,10 @@ static char* search_platform(const char* query, GPtrArray** itch)
     }
     if (!rom) {
         GPtrArray* results = search_cache_load(query);
+        gboolean from_cache = results != NULL;
         if (!results && !ddg_blocked) {
             status("Searching DuckDuckGo for a %s game named \"%s\"", plat->name, query);
             results = ddg_search(query);
-            if (results->len)
-                search_cache_save(query, results);
         }
         if (!results)
             results = g_ptr_array_new_with_free_func(g_free);
@@ -1805,8 +1927,14 @@ static char* search_platform(const char* query, GPtrArray** itch)
             }
             g_free(eff);
         }
-        g_ptr_array_free(results, TRUE);
         rom = try_candidates(cands, query);
+        if (rom && !from_cache && results->len && fresh_results) {
+            if (*fresh_results)
+                g_ptr_array_free(*fresh_results, TRUE);
+            *fresh_results = results;
+        } else {
+            g_ptr_array_free(results, TRUE);
+        }
     }
     if (!rom) {
         if (!*itch)
@@ -1821,24 +1949,32 @@ static char* search_platform(const char* query, GPtrArray** itch)
     return rom;
 }
 
+typedef struct {
+    char* query;
+    gboolean run_setup;
+} Job;
+
 static gpointer worker(gpointer data)
 {
-    char *query = data, *rom;
+    Job* job = data;
+    char *query = job->query, *rom;
+    gboolean run_setup = job->run_setup;
     const Platform* found = NULL;
-    GPtrArray* itch = NULL;
+    GPtrArray *itch = NULL, *fresh_results = NULL;
+    g_free(job);
     rom = find_cached(query, &found);
     if (rom) {
         char* b = g_path_get_basename(rom);
         plat = found;
         status("Playing %s (cached)", b);
         g_free(b);
-        finish(rom);
+        finish(rom, NULL, run_setup, NULL);
         g_free(query);
         return NULL;
     }
     if (!online()) {
         status("The system appears to be offline, so \"%s\" can not be searched for", query);
-        finish(NULL);
+        finish(NULL, NULL, FALSE, NULL);
         g_free(query);
         return NULL;
     }
@@ -1849,16 +1985,15 @@ static gpointer worker(gpointer data)
         for (size_t i = 0; i < G_N_ELEMENTS(platforms) && !rom; i++) {
             plat = &platforms[i];
             if (available(plat))
-                rom = search_platform(query, &itch);
+                rom = search_platform(query, &itch, &fresh_results);
         }
     } else {
-        rom = search_platform(query, &itch);
+        rom = search_platform(query, &itch, &fresh_results);
     }
     if (itch)
         g_ptr_array_free(itch, TRUE);
     if (rom) {
         char* b = g_path_get_basename(rom);
-        index_add(query, rom, plat);
         status("Playing %s (%s)", b, plat->name);
         g_free(b);
     } else if (g_hash_table_size(host_limited)) {
@@ -1880,7 +2015,7 @@ static gpointer worker(gpointer data)
     g_hash_table_destroy(host_limited);
     g_hash_table_destroy(host_last);
     host_limited = host_last = NULL;
-    finish(rom);
+    finish(rom, query, run_setup, fresh_results);
     g_free(query);
     return NULL;
 }
@@ -1889,6 +2024,7 @@ static void on_play(GtkWidget* w, gpointer data)
 {
     const char* q = gtk_editable_get_text(GTK_EDITABLE(entry));
     char* trimmed;
+    Job* job;
     (void)w;
     (void)data;
     if (busy)
@@ -1899,15 +2035,22 @@ static void on_play(GtkWidget* w, gpointer data)
         g_free(trimmed);
         return;
     }
+    job = g_new0(Job, 1);
+    job->query = trimmed;
+    job->run_setup = !strcmp(plat->dir, "dos") && setup_check
+        && gtk_check_button_get_active(GTK_CHECK_BUTTON(setup_check));
     busy = TRUE;
     set_controls(FALSE);
-    g_thread_unref(g_thread_new("tinyhat-play", worker, trimmed));
+    g_thread_unref(g_thread_new("tinyhat-play", worker, job));
 }
 
 static void on_platform_toggled(GtkCheckButton* b, gpointer data)
 {
-    if (gtk_check_button_get_active(b))
+    if (gtk_check_button_get_active(b)) {
         plat = data;
+        if (setup_check)
+            gtk_widget_set_visible(setup_check, !strcmp(plat->dir, "dos"));
+    }
 }
 
 static gboolean on_key(GtkEventControllerKey* c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
@@ -2210,7 +2353,7 @@ static int offline_menu(void)
         if (strcmp(d->label, chosen))
             continue;
         plat = d->plat;
-        if (!spawn_game(d->path, &err)) {
+        if (!spawn_game(d->path, FALSE, &err)) {
             fprintf(stderr, "tinyhat-play: could not start the emulator: %s\n", err->message);
             g_error_free(err);
             rc = 1;
@@ -2237,6 +2380,7 @@ int main(int argc, char** argv)
     if (argc > 1) {
         GString* q = g_string_new(NULL);
         char* query;
+        Job* job;
         headless = TRUE;
         for (int i = 1; i < argc; i++) {
             if (i > 1)
@@ -2249,7 +2393,10 @@ int main(int argc, char** argv)
             curl_global_cleanup();
             return 1;
         }
-        worker(query);
+        job = g_new0(Job, 1);
+        job->query = query;
+        job->run_setup = TRUE;
+        worker(job);
         curl_global_cleanup();
         return play_ok ? 0 : 1;
     }
@@ -2297,6 +2444,10 @@ int main(int argc, char** argv)
         pos++;
     }
     gtk_box_append(GTK_BOX(box), grid);
+    setup_check = gtk_check_button_new_with_label("Run setup first");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(setup_check), TRUE);
+    gtk_widget_set_visible(setup_check, FALSE);
+    gtk_box_append(GTK_BOX(box), setup_check);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(radios[0]), TRUE);
     entry = gtk_entry_new();
     g_signal_connect(entry, "activate", G_CALLBACK(on_play), NULL);
