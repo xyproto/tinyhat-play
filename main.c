@@ -201,6 +201,9 @@ static char* index_key(const char* query, const Platform* p)
 }
 
 static int dos_file_ok(const char* path);
+static int name_affinity(const char* a, const char* b);
+static void dos_scan(const char* dir, int depth, const char* game, const char* query, char** best, int* best_rank,
+    int* best_depth);
 
 static char* index_lookup(const char* query, const Platform* p)
 {
@@ -270,7 +273,39 @@ static char* find_cached(const char* query, const Platform** found_plat)
         if (d) {
             while ((e = readdir(d))) {
                 int s;
-                if (e->d_name[0] == '.' || !ext_in(e->d_name, p->exts))
+                if (e->d_name[0] == '.')
+                    continue;
+                if (!strcmp(p->dir, "dos")) {
+                    char *sub = g_build_filename(dir, e->d_name, NULL), *exe = NULL, ns[64], *st;
+                    const Platform* saved = plat;
+                    int rank = 0, depth = 0;
+                    if (!g_file_test(sub, G_FILE_TEST_IS_DIR) || g_file_test(sub, G_FILE_TEST_IS_SYMLINK)) {
+                        g_free(sub);
+                        continue;
+                    }
+                    plat = p;
+                    dos_scan(sub, 0, NULL, query, &exe, &rank, &depth);
+                    plat = saved;
+                    g_free(sub);
+                    if (!exe)
+                        continue;
+                    st = stem(exe);
+                    norm(st, ns, sizeof(ns));
+                    g_free(st);
+                    s = MAX(match_score(query, e->d_name), match_score(query, exe));
+                    if (!s)
+                        s = name_affinity(ns, query) * 150;
+                    if (s > best_score) {
+                        g_free(best_path);
+                        best_path = exe;
+                        best_score = s;
+                        best_plat = p;
+                    } else {
+                        g_free(exe);
+                    }
+                    continue;
+                }
+                if (!ext_in(e->d_name, p->exts))
                     continue;
                 s = match_score(query, e->d_name);
                 if (s > best_score) {
@@ -316,6 +351,8 @@ static void set_controls(gboolean active)
     busy = !active;
     if (headless)
         return;
+    if (!active)
+        gtk_window_set_focus(GTK_WINDOW(win), NULL);
     gtk_widget_set_sensitive(button, active);
     gtk_widget_set_sensitive(entry, active);
     if (setup_check)
@@ -327,6 +364,8 @@ static void set_controls(gboolean active)
     for (size_t i = 0; i < G_N_ELEMENTS(radios); i++)
         if (radios[i])
             gtk_widget_set_sensitive(radios[i], active);
+    if (active)
+        gtk_widget_grab_focus(entry);
 }
 
 static char* find_dos_setup(const char* rom)
@@ -335,28 +374,32 @@ static char* find_dos_setup(const char* rom)
     GDir* d = g_dir_open(dir, 0, NULL);
     const char* n;
     char* found = NULL;
-    static const char* names[] = { "setup", "setsound", "sndsetup", "sound", "install", "config" };
+    size_t found_rank = 0;
+    static const char* names[] = { "setup", "setsound", "sndsetup", "sound", "config" };
     if (!d) {
         g_free(dir);
         return NULL;
     }
-    while ((n = g_dir_read_name(d)) && !found) {
-        char *p = g_build_filename(dir, n, NULL), *st, ns[64];
-        if (!ext_in(n, " exe com bat ") || !dos_file_ok(p)) {
-            g_free(p);
+    while ((n = g_dir_read_name(d))) {
+        char *p, *st, ns[64];
+        if (!ext_in(n, " exe com bat "))
             continue;
-        }
         st = stem(n);
         norm(st, ns, sizeof(ns));
         g_free(st);
-        for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
-            if (!strcmp(ns, names[i])) {
+        for (size_t i = 0; i < G_N_ELEMENTS(names) && (!found || i < found_rank); i++) {
+            if (strcmp(ns, names[i]))
+                continue;
+            p = g_build_filename(dir, n, NULL);
+            if (dos_file_ok(p)) {
+                g_free(found);
                 found = p;
-                p = NULL;
-                break;
+                found_rank = i;
+            } else {
+                g_free(p);
             }
+            break;
         }
-        g_free(p);
     }
     g_dir_close(d);
     g_free(dir);
@@ -601,7 +644,7 @@ static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
         if (setup && strcmp(setup, rom)) {
             char* sdir = g_path_get_dirname(setup);
             if (found) {
-                char* sav[] = { "tinyhat-dosbox", "-set", (char*)ems, setup, NULL };
+                char* sav[] = { "tinyhat-dosbox", setup, "-set", (char*)ems, NULL };
                 g_spawn_sync(sdir, sav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);
             } else {
                 char* sbase = g_path_get_basename(setup);
@@ -614,14 +657,19 @@ static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
             g_free(sdir);
         }
         g_free(setup);
+        if (found) {
+            char* rdir = g_path_get_dirname(rom);
+            char* rav[] = { "tinyhat-dosbox", (char*)rom, "-set", (char*)ems, NULL };
+            ok = g_spawn_async(rdir, rav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
+            g_free(rdir);
+            g_free(found);
+            return ok;
+        }
         GPtrArray* steps = expand_bat(rom);
         if (steps->len) {
             BatStep* first = steps->pdata[0];
             char* tdir = g_path_get_dirname(first->exe);
-            if (found) {
-                char* rav[] = { "tinyhat-dosbox", "-set", (char*)ems, first->exe, NULL };
-                ok = g_spawn_async(tdir, rav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
-            } else {
+            {
                 GPtrArray* av = g_ptr_array_new_with_free_func(g_free);
                 g_ptr_array_add(av, g_strdup("dosbox-x"));
                 g_ptr_array_add(av, g_strdup("-set"));
@@ -1862,7 +1910,7 @@ static char* install_dos(const char* extract, const char* game, const char* quer
     g_mkdir_with_parents(dir, 0755);
     target = g_build_filename(dir, base, NULL);
     for (char i = '2'; g_file_test(target, G_FILE_TEST_EXISTS) && i <= '9'; i++) {
-        size_t k = strlen(base) < lim ? strlen(base) : lim - 1;
+        size_t k = len < lim ? len : lim - 1;
         base[k] = i;
         base[k + 1] = '\0';
         g_free(target);

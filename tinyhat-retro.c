@@ -58,26 +58,45 @@ struct face {
 
 static const struct face faces[3][6] = {
     [LAYOUT_SNES] = {
-        { RETRO_DEVICE_ID_JOYPAD_B, SDL_SCANCODE_COMMA, SDL_SCANCODE_SPACE, SDL_GAMEPAD_BUTTON_SOUTH },
-        { RETRO_DEVICE_ID_JOYPAD_A, SDL_SCANCODE_L, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_EAST },
-        { RETRO_DEVICE_ID_JOYPAD_Y, SDL_SCANCODE_K, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_WEST },
-        { RETRO_DEVICE_ID_JOYPAD_X, SDL_SCANCODE_PERIOD, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_NORTH },
-        { RETRO_DEVICE_ID_JOYPAD_L, SDL_SCANCODE_I, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER },
-        { RETRO_DEVICE_ID_JOYPAD_R, SDL_SCANCODE_O, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER },
+        { RETRO_DEVICE_ID_JOYPAD_B, SDL_SCANCODE_S, SDL_SCANCODE_SPACE, SDL_GAMEPAD_BUTTON_SOUTH },
+        { RETRO_DEVICE_ID_JOYPAD_A, SDL_SCANCODE_D, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_EAST },
+        { RETRO_DEVICE_ID_JOYPAD_Y, SDL_SCANCODE_A, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_WEST },
+        { RETRO_DEVICE_ID_JOYPAD_X, SDL_SCANCODE_W, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_NORTH },
+        { RETRO_DEVICE_ID_JOYPAD_L, SDL_SCANCODE_Q, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER },
+        { RETRO_DEVICE_ID_JOYPAD_R, SDL_SCANCODE_E, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER },
     },
     [LAYOUT_GENESIS] = {
-        { RETRO_DEVICE_ID_JOYPAD_B, SDL_SCANCODE_COMMA, SDL_SCANCODE_SPACE, SDL_GAMEPAD_BUTTON_WEST },
-        { RETRO_DEVICE_ID_JOYPAD_A, SDL_SCANCODE_L, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_SOUTH },
-        { RETRO_DEVICE_ID_JOYPAD_R, SDL_SCANCODE_SLASH, SDL_SCANCODE_O, SDL_GAMEPAD_BUTTON_EAST },
-        { RETRO_DEVICE_ID_JOYPAD_Y, SDL_SCANCODE_K, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER },
-        { RETRO_DEVICE_ID_JOYPAD_X, SDL_SCANCODE_PERIOD, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_NORTH },
-        { RETRO_DEVICE_ID_JOYPAD_L, SDL_SCANCODE_I, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER },
+        { RETRO_DEVICE_ID_JOYPAD_B, SDL_SCANCODE_A, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_WEST },
+        { RETRO_DEVICE_ID_JOYPAD_A, SDL_SCANCODE_S, SDL_SCANCODE_SPACE, SDL_GAMEPAD_BUTTON_SOUTH },
+        { RETRO_DEVICE_ID_JOYPAD_R, SDL_SCANCODE_D, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_EAST },
+        { RETRO_DEVICE_ID_JOYPAD_Y, SDL_SCANCODE_Q, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER },
+        { RETRO_DEVICE_ID_JOYPAD_X, SDL_SCANCODE_W, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_NORTH },
+        { RETRO_DEVICE_ID_JOYPAD_L, SDL_SCANCODE_E, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER },
     },
     [LAYOUT_SMS] = {
-        { RETRO_DEVICE_ID_JOYPAD_A, SDL_SCANCODE_COMMA, SDL_SCANCODE_SPACE, SDL_GAMEPAD_BUTTON_SOUTH },
-        { RETRO_DEVICE_ID_JOYPAD_R, SDL_SCANCODE_L, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_EAST },
+        { RETRO_DEVICE_ID_JOYPAD_A, SDL_SCANCODE_S, SDL_SCANCODE_SPACE, SDL_GAMEPAD_BUTTON_SOUTH },
+        { RETRO_DEVICE_ID_JOYPAD_R, SDL_SCANCODE_D, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_EAST },
     },
 };
+
+static SDL_Scancode player2_key(SDL_Scancode k)
+{
+    switch (k) {
+    case SDL_SCANCODE_UP: return SDL_SCANCODE_KP_8;
+    case SDL_SCANCODE_LEFT: return SDL_SCANCODE_KP_4;
+    case SDL_SCANCODE_DOWN: return SDL_SCANCODE_KP_5;
+    case SDL_SCANCODE_RIGHT: return SDL_SCANCODE_KP_6;
+    case SDL_SCANCODE_S: return SDL_SCANCODE_KP_0;
+    case SDL_SCANCODE_D: return SDL_SCANCODE_KP_PERIOD;
+    case SDL_SCANCODE_A: return SDL_SCANCODE_KP_1;
+    case SDL_SCANCODE_W: return SDL_SCANCODE_KP_3;
+    case SDL_SCANCODE_Q: return SDL_SCANCODE_KP_7;
+    case SDL_SCANCODE_E: return SDL_SCANCODE_KP_9;
+    case SDL_SCANCODE_RETURN: return SDL_SCANCODE_KP_ENTER;
+    case SDL_SCANCODE_RSHIFT: return SDL_SCANCODE_KP_PLUS;
+    default: return SDL_SCANCODE_UNKNOWN;
+    }
+}
 
 static const struct face *face_for(unsigned id)
 {
@@ -186,7 +205,7 @@ static bool key(SDL_Scancode a, SDL_Scancode b)
 static bool start_key(void)
 {
     static bool alt_enter;
-    bool down = key(SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER);
+    bool down = key(SDL_SCANCODE_RETURN, SDL_SCANCODE_UNKNOWN);
     if (down && (SDL_GetModState() & SDL_KMOD_ALT))
         alt_enter = true;
     else if (!down)
@@ -259,8 +278,25 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index, unsig
         case RETRO_DEVICE_ID_JOYPAD_SELECT: if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK)) return 1; break;
         }
     }
-    if (port != 0 || keyboard_core) {
+    if (port > 1 || keyboard_core) {
         return 0;
+    }
+    if (port == 1) {
+        SDL_Scancode k = SDL_SCANCODE_UNKNOWN;
+        const struct face *f;
+        switch (id) {
+        case RETRO_DEVICE_ID_JOYPAD_UP: k = SDL_SCANCODE_UP; break;
+        case RETRO_DEVICE_ID_JOYPAD_DOWN: k = SDL_SCANCODE_DOWN; break;
+        case RETRO_DEVICE_ID_JOYPAD_LEFT: k = SDL_SCANCODE_LEFT; break;
+        case RETRO_DEVICE_ID_JOYPAD_RIGHT: k = SDL_SCANCODE_RIGHT; break;
+        case RETRO_DEVICE_ID_JOYPAD_START: k = SDL_SCANCODE_RETURN; break;
+        case RETRO_DEVICE_ID_JOYPAD_SELECT: k = SDL_SCANCODE_RSHIFT; break;
+        default:
+            if ((f = face_for(id)))
+                k = f->key;
+        }
+        k = player2_key(k);
+        return k != SDL_SCANCODE_UNKNOWN && key(k, SDL_SCANCODE_UNKNOWN);
     }
     switch (id) {
     case RETRO_DEVICE_ID_JOYPAD_UP: return key(SDL_SCANCODE_UP, SDL_SCANCODE_UNKNOWN);
@@ -495,7 +531,9 @@ int main(int argc, char **argv)
         aspect = (float)av.geometry.base_width / av.geometry.base_height;
     }
     char title[256];
-    if (path) {
+    if (path && info.library_name && !strcmp(info.library_name, "Fuse")) {
+        snprintf(title, sizeof(title), "%s", name);
+    } else if (path) {
         snprintf(title, sizeof(title), "%s - %s", name, info.library_name);
     } else {
         snprintf(title, sizeof(title), "%s", info.library_name);
