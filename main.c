@@ -16,10 +16,12 @@
 #define MAX_RESULTS 10
 #define MB (1024 * 1024)
 
-static GtkWidget *win, *entry, *button, *statuslbl, *setup_check, *ems_check, *ignore_cache_check;
-static gboolean ems_on = TRUE;
+static GtkWidget *win, *entry, *button, *statuslbl, *setup_check, *turbo_check, *ignore_cache_check;
+static gboolean turbo_on = TRUE;
+#define DOS_SLOW_CYCLES "cycles=fixed 240"
 static gboolean busy = FALSE;
 static gboolean headless = FALSE;
+static gboolean headless_one = FALSE;
 static int host_is(const char* host, const char* domain);
 static int play_ok = 0;
 static gboolean ddg_blocked = FALSE;
@@ -260,7 +262,7 @@ static char* find_cached(const char* query, const Platform** found_plat)
         char *hit, *dir;
         DIR* d;
         struct dirent* e;
-        if ((!headless && p != plat) || !available(p))
+        if (((!headless || headless_one) && p != plat) || !available(p))
             continue;
         hit = index_lookup(query, p);
         if (hit) {
@@ -357,8 +359,8 @@ static void set_controls(gboolean active)
     gtk_widget_set_sensitive(entry, active);
     if (setup_check)
         gtk_widget_set_sensitive(setup_check, active);
-    if (ems_check)
-        gtk_widget_set_sensitive(ems_check, active);
+    if (turbo_check)
+        gtk_widget_set_sensitive(turbo_check, active);
     if (ignore_cache_check)
         gtk_widget_set_sensitive(ignore_cache_check, active);
     for (size_t i = 0; i < G_N_ELEMENTS(radios); i++)
@@ -617,6 +619,18 @@ static void close_window(GtkWindow* w)
     gtk_window_destroy(w);
 }
 
+static char* dosbox_dir(void)
+{
+    char* d = g_build_filename(g_get_user_cache_dir(), "dosbox-x_drive", NULL);
+    g_mkdir_with_parents(d, 0755);
+    return d;
+}
+
+static char* dos_mount_cmd(const char* dir)
+{
+    return strchr(dir, ' ') ? g_strdup_printf("mount c \"%s\"", dir) : g_strdup_printf("mount c %s", dir);
+}
+
 static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
 {
     char* argv[6];
@@ -639,18 +653,19 @@ static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
     } else if (!strcmp(plat->launcher, "tinyhat-dosbox")) {
         char* found = g_find_program_in_path("tinyhat-dosbox");
         char* setup = run_setup ? find_dos_setup(rom) : NULL;
-        const char* ems = ems_on ? "ems=true" : "ems=false";
         gboolean ok = FALSE;
         if (setup && strcmp(setup, rom)) {
             char* sdir = g_path_get_dirname(setup);
             if (found) {
-                char* sav[] = { "tinyhat-dosbox", setup, "-set", (char*)ems, NULL };
+                char* sav[] = { "tinyhat-dosbox", setup, NULL };
                 g_spawn_sync(sdir, sav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);
             } else {
                 char* sbase = g_path_get_basename(setup);
-                char* mnt = strchr(sdir, ' ') ? g_strdup_printf("mount c \"%s\"", sdir) : g_strdup_printf("mount c %s", sdir);
-                char* sav[] = { "dosbox-x", "-set", (char*)ems, "-set", "umb=true", "-c", mnt, "-c", "c:", "-c", sbase, "-c", "exit", NULL };
+                char* mnt = dos_mount_cmd(sdir);
+                char* ddir = dosbox_dir();
+                char* sav[] = { "dosbox-x", "-noautoexec", "-fastlaunch", "-nopromptfolder", "-defaultdir", ddir, "-set", "quit warning=false", "-c", mnt, "-c", "c:", "-c", sbase, "-c", "exit", NULL };
                 g_spawn_sync(sdir, sav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);
+                g_free(ddir);
                 g_free(mnt);
                 g_free(sbase);
             }
@@ -659,7 +674,7 @@ static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
         g_free(setup);
         if (found) {
             char* rdir = g_path_get_dirname(rom);
-            char* rav[] = { "tinyhat-dosbox", (char*)rom, "-set", (char*)ems, NULL };
+            char* rav[] = { "tinyhat-dosbox", (char*)rom, turbo_on ? NULL : "-set", DOS_SLOW_CYCLES, NULL };
             ok = g_spawn_async(rdir, rav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
             g_free(rdir);
             g_free(found);
@@ -669,30 +684,35 @@ static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
         if (steps->len) {
             BatStep* first = steps->pdata[0];
             char* tdir = g_path_get_dirname(first->exe);
-            {
-                GPtrArray* av = g_ptr_array_new_with_free_func(g_free);
-                g_ptr_array_add(av, g_strdup("dosbox-x"));
+            GPtrArray* av = g_ptr_array_new_with_free_func(g_free);
+            g_ptr_array_add(av, g_strdup("dosbox-x"));
+            g_ptr_array_add(av, g_strdup("-noautoexec"));
+            g_ptr_array_add(av, g_strdup("-fastlaunch"));
+            g_ptr_array_add(av, g_strdup("-nopromptfolder"));
+            g_ptr_array_add(av, g_strdup("-defaultdir"));
+            g_ptr_array_add(av, dosbox_dir());
+            g_ptr_array_add(av, g_strdup("-set"));
+            g_ptr_array_add(av, g_strdup("quit warning=false"));
+            if (!turbo_on) {
                 g_ptr_array_add(av, g_strdup("-set"));
-                g_ptr_array_add(av, g_strdup(ems));
-                g_ptr_array_add(av, g_strdup("-set"));
-                g_ptr_array_add(av, g_strdup("umb=true"));
-                g_ptr_array_add(av, g_strdup("-c"));
-                g_ptr_array_add(av, strchr(tdir, ' ') ? g_strdup_printf("mount c \"%s\"", tdir) : g_strdup_printf("mount c %s", tdir));
-                g_ptr_array_add(av, g_strdup("-c"));
-                g_ptr_array_add(av, g_strdup("c:"));
-                for (guint s = 0; s < steps->len; s++) {
-                    BatStep* step = steps->pdata[s];
-                    char* tbase = g_path_get_basename(step->exe);
-                    g_ptr_array_add(av, g_strdup("-c"));
-                    g_ptr_array_add(av, step->args ? g_strdup_printf("%s %s", tbase, step->args) : g_strdup(tbase));
-                    g_free(tbase);
-                }
-                g_ptr_array_add(av, g_strdup("-c"));
-                g_ptr_array_add(av, g_strdup("exit"));
-                g_ptr_array_add(av, NULL);
-                ok = g_spawn_async(tdir, (char**)av->pdata, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
-                g_ptr_array_free(av, TRUE);
+                g_ptr_array_add(av, g_strdup(DOS_SLOW_CYCLES));
             }
+            g_ptr_array_add(av, g_strdup("-c"));
+            g_ptr_array_add(av, dos_mount_cmd(tdir));
+            g_ptr_array_add(av, g_strdup("-c"));
+            g_ptr_array_add(av, g_strdup("c:"));
+            for (guint s = 0; s < steps->len; s++) {
+                BatStep* step = steps->pdata[s];
+                char* tbase = g_path_get_basename(step->exe);
+                g_ptr_array_add(av, g_strdup("-c"));
+                g_ptr_array_add(av, step->args ? g_strdup_printf("%s %s", tbase, step->args) : g_strdup(tbase));
+                g_free(tbase);
+            }
+            g_ptr_array_add(av, g_strdup("-c"));
+            g_ptr_array_add(av, g_strdup("exit"));
+            g_ptr_array_add(av, NULL);
+            ok = g_spawn_async(tdir, (char**)av->pdata, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
+            g_ptr_array_free(av, TRUE);
             g_free(tdir);
         }
         g_ptr_array_free(steps, TRUE);
@@ -1873,6 +1893,27 @@ static void dos_scan(const char* dir, int depth, const char* game, const char* q
     g_free(folder);
 }
 
+static void dos_folder_name(const char* game, const char* query, char* out, size_t n)
+{
+    static const char* filler[] = { "dosbox", "msdos", "dos", "shareware", "freeware", "sw", "full", "game", "games",
+        "download", "setup", "install", "the" };
+    GString* kept = g_string_new(NULL);
+    char** words = game ? g_regex_split_simple("[^A-Za-z0-9]+", game, 0, 0) : NULL;
+    for (int i = 0; words && words[i]; i++) {
+        char w[64];
+        gboolean drop = FALSE;
+        norm(words[i], w, sizeof(w));
+        for (size_t j = 0; j < G_N_ELEMENTS(filler) && !drop; j++)
+            drop = !strcmp(w, filler[j]);
+        if (!drop && !(strlen(w) == 4 && (!strncmp(w, "19", 2) || !strncmp(w, "20", 2)) && isdigit((unsigned char)w[2])
+                && isdigit((unsigned char)w[3])))
+            g_string_append(kept, w);
+    }
+    g_strfreev(words);
+    norm(kept->len >= 3 ? kept->str : query, out, n);
+    g_string_free(kept, TRUE);
+}
+
 static char* install_dos(const char* extract, const char* game, const char* query)
 {
     GDir* d = g_dir_open(extract, 0, NULL);
@@ -1900,7 +1941,7 @@ static char* install_dos(const char* extract, const char* game, const char* quer
         g_free(root);
         return NULL;
     }
-    norm(game && game[0] ? game : query, nm, sizeof(nm));
+    dos_folder_name(game, query, nm, sizeof(nm));
     for (; nm[len] && len < lim; len++)
         base[len] = dos ? (char)toupper((unsigned char)nm[len]) : nm[len];
     base[len] = '\0';
@@ -2339,7 +2380,7 @@ static gpointer worker(gpointer data)
     ddg_blocked = ddg_recently_blocked();
     host_last = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     host_limited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    if (headless) {
+    if (headless && !headless_one) {
         for (size_t i = 0; i < G_N_ELEMENTS(platforms) && !rom; i++) {
             plat = &platforms[i];
             if (available(plat))
@@ -2397,7 +2438,7 @@ static void on_play(GtkWidget* w, gpointer data)
     job->query = trimmed;
     job->run_setup = !strcmp(plat->dir, "dos") && setup_check
         && gtk_check_button_get_active(GTK_CHECK_BUTTON(setup_check));
-    ems_on = !ems_check || gtk_check_button_get_active(GTK_CHECK_BUTTON(ems_check));
+    turbo_on = !turbo_check || gtk_check_button_get_active(GTK_CHECK_BUTTON(turbo_check));
     job->ignore_cache = ignore_cache_check
         && gtk_check_button_get_active(GTK_CHECK_BUTTON(ignore_cache_check));
     busy = TRUE;
@@ -2411,8 +2452,8 @@ static void on_platform_toggled(GtkCheckButton* b, gpointer data)
         plat = data;
         if (setup_check)
             gtk_widget_set_visible(setup_check, !strcmp(plat->dir, "dos"));
-        if (ems_check)
-            gtk_widget_set_visible(ems_check, !strcmp(plat->dir, "dos"));
+        if (turbo_check)
+            gtk_widget_set_visible(turbo_check, !strcmp(plat->dir, "dos"));
     }
 }
 
@@ -2744,15 +2785,29 @@ int main(int argc, char** argv)
         GString* q = g_string_new(NULL);
         char* query;
         Job* job;
+        int first = 1;
         headless = TRUE;
-        for (int i = 1; i < argc; i++) {
-            if (i > 1)
+        if (argc > 2 && !strcmp(argv[1], "--platform")) {
+            for (size_t i = 0; i < G_N_ELEMENTS(platforms) && !headless_one; i++)
+                if (!g_ascii_strcasecmp(argv[2], platforms[i].dir) && available(&platforms[i])) {
+                    plat = &platforms[i];
+                    headless_one = TRUE;
+                }
+            if (!headless_one) {
+                fprintf(stderr, "tinyhat-play: unknown platform: %s\n", argv[2]);
+                curl_global_cleanup();
+                return 1;
+            }
+            first = 3;
+        }
+        for (int i = first; i < argc; i++) {
+            if (i > first)
                 g_string_append_c(q, ' ');
             g_string_append(q, argv[i]);
         }
         query = g_strstrip(g_string_free(q, FALSE));
         if (!*query) {
-            fputs("usage: tinyhat-play [game name]\n", stderr);
+            fputs("usage: tinyhat-play [--platform snes|gba|genesis|c64|dos|tic80|nes|sms|chip8|zx|wine] [game name]\n", stderr);
             curl_global_cleanup();
             return 1;
         }
@@ -2811,11 +2866,11 @@ int main(int argc, char** argv)
     gtk_check_button_set_active(GTK_CHECK_BUTTON(setup_check), FALSE);
     gtk_widget_set_visible(setup_check, FALSE);
     gtk_box_append(GTK_BOX(box), setup_check);
-    ems_check = gtk_check_button_new_with_label("Expanded memory (EMS)");
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(ems_check), TRUE);
-    gtk_widget_set_tooltip_text(ems_check, "Most DOS games want it. Turn it off if a game crashes or says it needs more memory.");
-    gtk_widget_set_visible(ems_check, FALSE);
-    gtk_box_append(GTK_BOX(box), ems_check);
+    turbo_check = gtk_check_button_new_with_label("Turbo");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(turbo_check), TRUE);
+    gtk_widget_set_tooltip_text(turbo_check, "Turn it off for early DOS games (around 1981-1987) that run too fast. Runs at about the speed of the original 4.77 MHz IBM PC.");
+    gtk_widget_set_visible(turbo_check, FALSE);
+    gtk_box_append(GTK_BOX(box), turbo_check);
     ignore_cache_check = gtk_check_button_new_with_label("Ignore previous searches");
     gtk_box_append(GTK_BOX(box), ignore_cache_check);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(radios[0]), TRUE);
