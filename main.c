@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -71,11 +72,11 @@ static const Platform platforms[] = {
     { "Sega Master System", "sms", "roms/sms", "sega master system rom", " sms gg ", "\\b(master ?system|sms|game ?gear)\\b", "tinyhat-emulate", 8 * MB },
     { "CHIP-8", "chip8", "roms/chip8", "chip-8 rom", " ch8 c8 sc8 xo8 ", "\\b(chip-?8|super-?chip|xo-?chip|octo)\\b", "octo-run", MB },
     { "ZX Spectrum", "zx", "roms/zx", "zx spectrum game", " tap tzx z80 sna szx dsk trd scl ", "\\b(zx ?spectrum|speccy)\\b", "tinyhat-emulate", 16 * MB },
-    { "WINE", "wine", "roms/wine", "WIN32", " exe ", "\\b(windows|win32|wine)\\b", "wine", 512 * MB },
-    { "WINE", "wine", "roms/wine", "WIN64", " exe ", "\\b(windows|win64|wine)\\b", "wine", 512 * MB },
+    { "Win32", "win32", "roms/win32", "windows game download", " exe ", "\\b(windows|win32|wine)\\b", "wine", 512 * MB },
+    { "Win64", "win64", "roms/win64", "64-bit windows game download", " exe ", "\\b(windows|win64|x64|64-?bit)\\b", "wine", (gsize)2048 * MB },
 };
 
-static const int radio_order[] = { 3, 4, 1, 6, 2, 7, 0, 5, 8, 9, 10 };
+static const int radio_order[] = { 3, 4, 1, 6, 2, 7, 0, 5, 8, 9, 10, 11 };
 static GtkWidget* radios[G_N_ELEMENTS(platforms)];
 
 static const Platform* plat = &platforms[0];
@@ -94,11 +95,19 @@ static const char* home(void)
     return h && *h ? h : "/tmp";
 }
 
+static gboolean is_windows(const Platform* p)
+{
+    return !strcmp(p->launcher, "wine");
+}
+
 static gboolean available(const Platform* p)
 {
     char* found;
-    if (strcmp(p->launcher, "wine"))
+    struct utsname u;
+    if (!is_windows(p))
         return TRUE;
+    if (!strcmp(p->dir, "win64") && (uname(&u) || strcmp(u.machine, "x86_64")))
+        return FALSE;
     found = g_find_program_in_path("wine");
     g_free(found);
     return found != NULL;
@@ -153,14 +162,47 @@ static int ext_in(const char* name, const char* bag)
     return strstr(bag, hit) != NULL;
 }
 
+static void norm_ends(const char* in, char* out, unsigned char* ends, size_t n)
+{
+    size_t j = 0;
+    for (size_t i = 0; in[i] && j + 1 < n; i++) {
+        unsigned char c = (unsigned char)in[i], next = (unsigned char)in[i + 1];
+        if (!isalnum(c))
+            continue;
+        out[j] = (char)tolower(c);
+        ends[++j] = !isalnum(next) || (isalpha(c) && isdigit(next));
+    }
+    out[j] = '\0';
+    ends[j] = 1;
+}
+
+static int find_word(const char* hay, const unsigned char* ends, const char* w)
+{
+    size_t len = strlen(w);
+    for (const char* at = strstr(hay, w); at; at = strstr(at + 1, w))
+        if (ends[(size_t)(at - hay) + len])
+            return 1;
+    return 0;
+}
+
+static int filler_word(const char* w)
+{
+    static const char* const fillers[] = { "the", "of", "a", "an", "and", NULL };
+    for (int i = 0; fillers[i]; i++)
+        if (!strcmp(w, fillers[i]))
+            return 1;
+    return 0;
+}
+
 static int match_score(const char* query, const char* name)
 {
     char nq[256], nn[512];
+    unsigned char ends[512] = { 0 };
     char* s = stem(name);
     char** words = g_regex_split_simple("[^A-Za-z0-9]+", query, 0, 0);
     int total = 0, hits = 0;
     norm(query, nq, sizeof(nq));
-    norm(s, nn, sizeof(nn));
+    norm_ends(s, nn, ends, sizeof(nn));
     g_free(s);
     if (!nq[0] || !nn[0]) {
         g_strfreev(words);
@@ -173,14 +215,14 @@ static int match_score(const char* query, const char* name)
     for (int i = 0; words[i]; i++) {
         char w[128];
         norm(words[i], w, sizeof(w));
-        if (strlen(w) < 2)
+        if (strlen(w) < 2 || filler_word(w))
             continue;
         total++;
-        if (strstr(nn, w))
+        if (find_word(nn, ends, w))
             hits++;
     }
     g_strfreev(words);
-    if (strstr(nn, nq))
+    if (find_word(nn, ends, nq))
         return 500 - (int)(strlen(nn) - strlen(nq));
     if (total && hits == total)
         return 100 + hits;
@@ -631,7 +673,7 @@ static char* dos_mount_cmd(const char* dir)
     return strchr(dir, ' ') ? g_strdup_printf("mount c \"%s\"", dir) : g_strdup_printf("mount c %s", dir);
 }
 
-static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
+static gboolean spawn_game_run(const char* rom, gboolean run_setup, GError** err)
 {
     char* argv[6];
     if (!rom)
@@ -724,6 +766,16 @@ static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
         argv[2] = NULL;
     }
     return g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
+}
+
+static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
+{
+    gboolean ok = spawn_game_run(rom, run_setup, err);
+    if (ok) {
+        char* av[] = { "tinyhat-achieve", "homebrew", NULL };
+        g_spawn_async(NULL, av, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
+    }
+    return ok;
 }
 
 static void notify(const char* summary, const char* body)
@@ -1323,7 +1375,7 @@ static void consider(GPtrArray* cands, GHashTable* seen, const char* query, cons
         return;
     }
     score = match_score(query, name);
-    if (score <= 0 && page_score > 0 && (!strcmp(plat->dir, "dos") || !strcmp(plat->dir, "wine")))
+    if (score <= 0 && page_score > 0 && (!strcmp(plat->dir, "dos") || is_windows(plat)))
         score = page_score / 2;
     g_free(name);
     if (score <= 0)
@@ -1672,6 +1724,28 @@ static int dos_file_ok(const char* path)
     return 1;
 }
 
+static int pe_runs(const char* path)
+{
+    unsigned char h[6];
+    unsigned int off = 0;
+    unsigned int machine;
+    FILE* f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    int ok = fseek(f, 0x3c, SEEK_SET) == 0 && fread(h, 1, 4, f) == 4;
+    if (ok) {
+        off = h[0] | h[1] << 8 | h[2] << 16 | (unsigned int)h[3] << 24;
+        ok = off < 0x100000 && fseek(f, off, SEEK_SET) == 0 && fread(h, 1, 6, f) == 6 && !memcmp(h, "PE\0\0", 4);
+    }
+    fclose(f);
+    if (!ok)
+        return 0;
+    machine = h[4] | h[5] << 8;
+    if (!strcmp(plat->dir, "win32"))
+        return machine == 0x14c;
+    return machine == 0x14c || machine == 0x8664;
+}
+
 static int rom_ok(const char* path)
 {
     unsigned char b[0x110];
@@ -1703,8 +1777,8 @@ static int rom_ok(const char* path)
         g_free(all);
         return ok;
     }
-    if (!strcmp(plat->dir, "wine"))
-        return pe_header_ok(path, 1);
+    if (is_windows(plat))
+        return pe_header_ok(path, 1) && pe_runs(path);
     if (!strcmp(plat->dir, "dos"))
         return dos_file_ok(path);
     if (!strcmp(plat->dir, "gba"))
@@ -1853,7 +1927,7 @@ static void dos_scan(const char* dir, int depth, const char* game, const char* q
             g_free(p);
             continue;
         }
-        if (!strcmp(plat->dir, "wine"))
+        if (is_windows(plat))
             rank = ext_in(n, " exe ") ? 10 : 0;
         else
             rank = ext_in(n, " bat ") ? 10 : ext_in(n, " exe ") ? 20
@@ -1866,7 +1940,7 @@ static void dos_scan(const char* dir, int depth, const char* game, const char* q
             g_free(p);
             continue;
         }
-        if ((!strcmp(plat->dir, "wine") && !pe_header_ok(p, 1))
+        if ((is_windows(plat) && !pe_header_ok(p, 1))
             || (!strcmp(plat->dir, "dos") && !dos_file_ok(p))) {
             g_free(p);
             continue;
@@ -2030,7 +2104,7 @@ static char* install(const char* query, Candidate* c, const char* work)
         argv[4] = extract;
         status("Extracting %s", name);
         if (g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL, &st, NULL) && g_spawn_check_wait_status(st, NULL)) {
-            if (!strcmp(plat->dir, "dos") || !strcmp(plat->dir, "wine")) {
+            if (!strcmp(plat->dir, "dos") || is_windows(plat)) {
                 char* game = stem(c->name ? c->name : name);
                 dest = install_dos(extract, game, query);
                 g_free(game);
@@ -2273,7 +2347,7 @@ static char* search_platform(const char* query, gboolean ignore_cache, GPtrArray
         rom = try_candidates(cands, query);
         g_ptr_array_set_size(cands, 0);
     }
-    gboolean allow_itch = strcmp(plat->dir, "dos") && strcmp(plat->dir, "wine");
+    gboolean allow_itch = strcmp(plat->dir, "dos") && !is_windows(plat);
     if (!rom) {
         GPtrArray* results = ignore_cache ? NULL : search_cache_load(query);
         gboolean from_cache = results != NULL;
@@ -2871,7 +2945,7 @@ int main(int argc, char** argv)
     gtk_widget_set_tooltip_text(turbo_check, "Turn it off for early DOS games (around 1981-1987) that run too fast. Runs at about the speed of the original 4.77 MHz IBM PC.");
     gtk_widget_set_visible(turbo_check, FALSE);
     gtk_box_append(GTK_BOX(box), turbo_check);
-    ignore_cache_check = gtk_check_button_new_with_label("Ignore previous searches");
+    ignore_cache_check = gtk_check_button_new_with_label("Ignore cached files");
     gtk_box_append(GTK_BOX(box), ignore_cache_check);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(radios[0]), TRUE);
     entry = gtk_entry_new();
