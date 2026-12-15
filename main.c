@@ -66,7 +66,7 @@ static const Platform platforms[] = {
     { "GBA", "gba", "roms/gba", "gba rom", " gba ", "\\b(gba|game ?boy advance)\\b", "tinyhat-emulate", 64 * MB },
     { "Sega Genesis", "genesis", "roms/genesis", "sega genesis rom", " md gen smd bin ", "\\b(genesis|mega ?drive)\\b", "tinyhat-emulate", 32 * MB },
     { "C64", "c64", "roms/c64", "c64 game", " d64 d71 d81 g64 prg t64 tap crt p00 ", "\\b(commodore ?64|c64)\\b", "tinyhat-emulate", 16 * MB },
-    { "DOS", "dos", "roms/DOS", "DOS download", " exe com bat iso img cue ", "\\b(dos|ms-?dos)\\b", "tinyhat-dosbox", 700 * MB },
+    { "DOS", "dos", "roms/DOS", "DOS download", " exe com bat iso img ", "\\b(dos|ms-?dos)\\b", "tinyhat-dosbox", 700 * MB },
     { "TIC-80", "tic80", "roms/tic80", "tic-80 game", " tic tic80 ", "\\b(tic-?80)\\b", "tic80", 16 * MB },
     { "NES", "nes", "roms/NES", "nes rom", " nes fds unf unif ", "\\b(nes|famicom|nintendo entertainment system)\\b", "tinyhat-emulate", 8 * MB },
     { "Sega Master System", "sms", "roms/sms", "sega master system rom", " sms gg ", "\\b(master ?system|sms|game ?gear)\\b", "tinyhat-emulate", 8 * MB },
@@ -192,6 +192,11 @@ static int filler_word(const char* w)
         if (!strcmp(w, fillers[i]))
             return 1;
     return 0;
+}
+
+static int archive_name(const char* name)
+{
+    return ext_in(name, archive_exts) || (is_windows(plat) && ext_in(name, " iso "));
 }
 
 static int match_score(const char* query, const char* name)
@@ -720,6 +725,20 @@ static gboolean spawn_game_run(const char* rom, gboolean run_setup, GError** err
             ok = g_spawn_async(rdir, rav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
             g_free(rdir);
             g_free(found);
+            return ok;
+        }
+        char* text = NULL;
+        gboolean mounts = ext_in(rom, " bat ") && g_file_get_contents(rom, &text, NULL, NULL) && strstr(text, "imgmount ");
+        g_free(text);
+        if (mounts) {
+            char *rdir = g_path_get_dirname(rom), *rbase = g_path_get_basename(rom), *mnt = dos_mount_cmd(rdir), *ddir = dosbox_dir();
+            char* rav[] = { "dosbox-x", "-noautoexec", "-fastlaunch", "-nopromptfolder", "-defaultdir", ddir, "-set", "quit warning=false", "-c", mnt, "-c",
+                "c:", "-c", rbase, turbo_on ? NULL : "-set", DOS_SLOW_CYCLES, NULL };
+            ok = g_spawn_async(rdir, rav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
+            g_free(ddir);
+            g_free(mnt);
+            g_free(rbase);
+            g_free(rdir);
             return ok;
         }
         GPtrArray* steps = expand_bat(rom);
@@ -1263,7 +1282,7 @@ static char* upload_ext(const char* title)
     char** parts = g_regex_split_simple("[\\s\\[\\](),]+", title, 0, 0);
     char* ext = NULL;
     for (int i = 0; parts[i] && !ext; i++)
-        if (ext_in(parts[i], plat->exts) || ext_in(parts[i], archive_exts))
+        if (ext_in(parts[i], plat->exts) || archive_name(parts[i]))
             ext = g_ascii_strdown(strrchr(parts[i], '.') + 1, -1);
     g_strfreev(parts);
     return ext;
@@ -1370,7 +1389,7 @@ static void consider(GPtrArray* cands, GHashTable* seen, const char* query, cons
     if (!name)
         return;
     direct = ext_in(name, plat->exts);
-    if (!direct && !ext_in(name, archive_exts)) {
+    if (!direct && !archive_name(name)) {
         g_free(name);
         return;
     }
@@ -1717,10 +1736,22 @@ static int pe_header_ok(const char* path, int want_pe)
     return !want_pe;
 }
 
+static int iso_ok(const char* path)
+{
+    char b[5];
+    FILE* f = fopen(path, "rb");
+    int ok = f && fseek(f, 0x8001, SEEK_SET) == 0 && fread(b, 1, 5, f) == 5 && !memcmp(b, "CD001", 5);
+    if (f)
+        fclose(f);
+    return ok;
+}
+
 static int dos_file_ok(const char* path)
 {
     if (ext_in(path, " exe "))
         return pe_header_ok(path, 0);
+    if (ext_in(path, " iso "))
+        return iso_ok(path);
     return 1;
 }
 
@@ -1988,33 +2019,86 @@ static void dos_folder_name(const char* game, const char* query, char* out, size
     g_string_free(kept, TRUE);
 }
 
-static char* install_dos(const char* extract, const char* game, const char* query)
+static char* find_disc(const char* dir, int depth)
 {
-    GDir* d = g_dir_open(extract, 0, NULL);
-    char *root = g_strdup(extract), *best = NULL, *dir, *target, *dest = NULL, nm[256], base[33];
+    GDir* d = depth < 4 ? g_dir_open(dir, 0, NULL) : NULL;
+    char *cue = NULL, *iso = NULL, *sub = NULL;
     const char* n;
-    int count = 0, rank = 0, depth = 0, dos = !strcmp(plat->dir, "dos");
-    size_t len = 0, lim = dos ? 8 : 32;
-    if (d) {
-        char* only = NULL;
-        while ((n = g_dir_read_name(d))) {
-            count++;
-            g_free(only);
-            only = g_build_filename(extract, n, NULL);
-        }
-        g_dir_close(d);
-        if (count == 1 && g_file_test(only, G_FILE_TEST_IS_DIR) && !g_file_test(only, G_FILE_TEST_IS_SYMLINK)) {
-            g_free(root);
-            root = only;
-        } else {
-            g_free(only);
-        }
-    }
-    dos_scan(root, 0, game, query, &best, &rank, &depth);
-    if (!best) {
-        g_free(root);
+    if (!d)
         return NULL;
+    while ((n = g_dir_read_name(d))) {
+        char* p = g_build_filename(dir, n, NULL);
+        if (g_file_test(p, G_FILE_TEST_IS_SYMLINK)) {
+            g_free(p);
+        } else if (g_file_test(p, G_FILE_TEST_IS_DIR)) {
+            if (!sub && strcmp(n, "__MACOSX"))
+                sub = find_disc(p, depth + 1);
+            g_free(p);
+        } else if (!cue && ext_in(n, " cue ")) {
+            cue = p;
+        } else if (!iso && ext_in(n, " iso ") && iso_ok(p)) {
+            iso = p;
+        } else {
+            g_free(p);
+        }
     }
+    g_dir_close(d);
+    if (cue) {
+        g_free(iso);
+        g_free(sub);
+        return cue;
+    }
+    if (iso) {
+        g_free(sub);
+        return iso;
+    }
+    return sub;
+}
+
+static char* dos_path(const char* rel)
+{
+    char* r = g_strdup(rel);
+    for (char* q = r; *q; q++)
+        if (*q == '/')
+            *q = '\\';
+    return r;
+}
+
+static char* write_play_bat(const char* target, const char* disc_rel, char drive, const char* prog_rel)
+{
+    GString* b = g_string_new("@echo off\r\n");
+    char *disc = dos_path(disc_rel), *path;
+    g_string_append_printf(b, "imgmount d %s -t iso\r\n", disc);
+    if (drive == 'd')
+        g_string_append(b, "d:\r\n");
+    if (prog_rel) {
+        char *prog = dos_path(prog_rel), *slash = strrchr(prog, '\\');
+        if (slash) {
+            *slash = '\0';
+            g_string_append_printf(b, drive == 'd' ? "cd \\%s\r\n" : "cd %s\r\n", prog);
+            g_string_append_printf(b, "%s\r\n", slash + 1);
+        } else {
+            g_string_append_printf(b, "%s\r\n", prog);
+        }
+        g_free(prog);
+    } else {
+        g_string_append(b, "d:\r\ndir /w\r\n");
+    }
+    path = g_build_filename(target, "PLAY.BAT", NULL);
+    if (!g_file_set_contents(path, b->str, (gssize)b->len, NULL)) {
+        g_free(path);
+        path = NULL;
+    }
+    g_string_free(b, TRUE);
+    g_free(disc);
+    return path;
+}
+
+static char* dos_target(const char* game, const char* query)
+{
+    char *dir, *target, nm[256], base[33];
+    int dos = !strcmp(plat->dir, "dos");
+    size_t len = 0, lim = dos ? 8 : 32;
     dos_folder_name(game, query, nm, sizeof(nm));
     for (; nm[len] && len < lim; len++)
         base[len] = dos ? (char)toupper((unsigned char)nm[len]) : nm[len];
@@ -2031,18 +2115,142 @@ static char* install_dos(const char* extract, const char* game, const char* quer
         g_free(target);
         target = g_build_filename(dir, base, NULL);
     }
-    if (!g_file_test(target, G_FILE_TEST_EXISTS)) {
-        int ok = rename(root, target) == 0;
-        if (!ok) {
-            char* argv[] = { "cp", "-a", root, target, NULL };
-            int st = 1;
-            ok = g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, &st, NULL) && g_spawn_check_wait_status(st, NULL);
+    g_free(dir);
+    if (g_file_test(target, G_FILE_TEST_EXISTS)) {
+        g_free(target);
+        return NULL;
+    }
+    return target;
+}
+
+static int move_tree(const char* from, const char* to)
+{
+    char* argv[] = { "cp", "-a", (char*)from, (char*)to, NULL };
+    int st = 1;
+    if (rename(from, to) == 0)
+        return 1;
+    return g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, &st, NULL) && g_spawn_check_wait_status(st, NULL);
+}
+
+static int unpack(const char* file, const char* into)
+{
+    char* argv[] = { "bsdtar", "-xf", (char*)file, "-C", (char*)into, NULL };
+    int st = 1;
+    g_mkdir_with_parents(into, 0700);
+    return g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL, &st, NULL)
+        && g_spawn_check_wait_status(st, NULL);
+}
+
+static char* root_installer(const char* dir)
+{
+    static const char* dos_installers[] = { "install.exe", "install.bat", "install.com", "setup.exe", "setup.bat", "setup.com" };
+    static const char* win_installers[] = { "setup.exe", "install.exe" };
+    const char* const* names = is_windows(plat) ? win_installers : dos_installers;
+    size_t count = is_windows(plat) ? G_N_ELEMENTS(win_installers) : G_N_ELEMENTS(dos_installers);
+    GDir* d = g_dir_open(dir, 0, NULL);
+    char* found = NULL;
+    const char* n;
+    while (d && !found && (n = g_dir_read_name(d)))
+        for (size_t i = 0; i < count && !found; i++)
+            if (!g_ascii_strcasecmp(n, names[i])) {
+                char* p = g_build_filename(dir, n, NULL);
+                if (!ext_in(p, " exe ") || pe_header_ok(p, is_windows(plat)))
+                    found = p;
+                else
+                    g_free(p);
+            }
+    if (d)
+        g_dir_close(d);
+    return found;
+}
+
+static char* disc_program(const char* disc, const char* work, const char* game, const char* query)
+{
+    char *cd, *best = NULL, *rel = NULL;
+    int rank = 0, depth = 0;
+    if (!ext_in(disc, " iso "))
+        return NULL;
+    cd = g_build_filename(work, "cd", NULL);
+    if (unpack(disc, cd)) {
+        dos_scan(cd, 0, game, query, &best, &rank, &depth);
+        if (!best)
+            best = root_installer(cd);
+        if (best)
+            rel = g_strdup(best + strlen(cd) + 1);
+    }
+    g_free(best);
+    g_free(cd);
+    return rel;
+}
+
+static char* install_dos_disc(const char* disc, const char* work, const char* game, const char* query, gboolean whole_dir)
+{
+    char *target = dos_target(game, query), *prog, *dest = NULL, *name, *from, *moved;
+    if (!target)
+        return NULL;
+    prog = disc_program(disc, work, game, query);
+    name = g_strdup(ext_in(disc, " cue ") ? "CD.CUE" : "CD.ISO");
+    if (whole_dir) {
+        from = g_path_get_dirname(disc);
+        if (move_tree(from, target)) {
+            char* base = g_path_get_basename(disc);
+            char* old = g_build_filename(target, base, NULL);
+            moved = g_build_filename(target, name, NULL);
+            if (rename(old, moved) == 0)
+                dest = write_play_bat(target, name, 'd', prog);
+            g_free(moved);
+            g_free(old);
+            g_free(base);
         }
-        if (ok)
+        g_free(from);
+    } else if (g_mkdir_with_parents(target, 0755) == 0) {
+        moved = g_build_filename(target, name, NULL);
+        if (move_file(disc, moved))
+            dest = write_play_bat(target, name, 'd', prog);
+        g_free(moved);
+    }
+    g_free(name);
+    g_free(prog);
+    g_free(target);
+    return dest;
+}
+
+static char* install_dos(const char* extract, const char* game, const char* query, const char* disc)
+{
+    GDir* d = g_dir_open(extract, 0, NULL);
+    char *root = g_strdup(extract), *best = NULL, *target, *dest = NULL;
+    const char* n;
+    int count = 0, rank = 0, depth = 0;
+    if (d) {
+        char* only = NULL;
+        while ((n = g_dir_read_name(d))) {
+            count++;
+            g_free(only);
+            only = g_build_filename(extract, n, NULL);
+        }
+        g_dir_close(d);
+        if (count == 1 && g_file_test(only, G_FILE_TEST_IS_DIR) && !g_file_test(only, G_FILE_TEST_IS_SYMLINK)) {
+            g_free(root);
+            root = only;
+        } else {
+            g_free(only);
+        }
+    }
+    dos_scan(root, 0, game, query, &best, &rank, &depth);
+    if (!best && is_windows(plat))
+        best = root_installer(root);
+    if (!best || !(target = dos_target(game, query))) {
+        g_free(best);
+        g_free(root);
+        return NULL;
+    }
+    if (move_tree(root, target)) {
+        if (disc && g_str_has_prefix(disc, root) && disc[strlen(root)] == '/')
+            dest = write_play_bat(target, disc + strlen(root) + 1, 'c', best + strlen(root) + 1);
+        else
             dest = g_strconcat(target, best + strlen(root), NULL);
     }
     g_free(target);
-    g_free(dir);
     g_free(best);
     g_free(root);
     return dest;
@@ -2094,22 +2302,39 @@ static char* install(const char* query, Candidate* c, const char* work)
         g_free(file);
         return NULL;
     }
-    if (c->direct && !is_archive(file)) {
+    if (c->direct && !strcmp(plat->dir, "dos") && ext_in(file, " iso ") && iso_ok(file)) {
+        char* game = stem(c->name ? c->name : name);
+        status("Setting up the %s disc image", name);
+        dest = install_dos_disc(file, work, game, query, FALSE);
+        g_free(game);
+    } else if (c->direct && !is_archive(file)) {
         rom = rom_ok(file) ? g_strdup(file) : NULL;
     } else {
-        char* argv[] = { "bsdtar", "-xf", file, "-C", NULL, NULL };
-        int st = 1;
         extract = g_build_filename(work, "x", NULL);
-        g_mkdir_with_parents(extract, 0700);
-        argv[4] = extract;
         status("Extracting %s", name);
-        if (g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL, &st, NULL) && g_spawn_check_wait_status(st, NULL)) {
+        if (unpack(file, extract)) {
+            int had_disc = 0;
             if (!strcmp(plat->dir, "dos") || is_windows(plat)) {
-                char* game = stem(c->name ? c->name : name);
-                dest = install_dos(extract, game, query);
+                char *game = stem(c->name ? c->name : name), *disc = find_disc(extract, 0);
+                had_disc = disc != NULL;
+                if (!strcmp(plat->dir, "dos")) {
+                    dest = install_dos(extract, game, query, disc);
+                    if (!dest && disc)
+                        dest = install_dos_disc(disc, work, game, query, TRUE);
+                } else {
+                    dest = install_dos(extract, game, query, NULL);
+                    if (!dest && disc && ext_in(disc, " iso ")) {
+                        char* inner = g_build_filename(work, "iso", NULL);
+                        status("Extracting the disc image in %s", name);
+                        if (unpack(disc, inner))
+                            dest = install_dos(inner, game, query, NULL);
+                        g_free(inner);
+                    }
+                }
+                g_free(disc);
                 g_free(game);
             }
-            if (!dest)
+            if (!dest && !had_disc)
                 rom = find_rom_in(extract, query);
         }
         g_free(extract);
