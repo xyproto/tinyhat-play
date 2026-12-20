@@ -74,9 +74,10 @@ static const Platform platforms[] = {
     { "ZX Spectrum", "zx", "roms/zx", "zx spectrum game", " tap tzx z80 sna szx dsk trd scl ", "\\b(zx ?spectrum|speccy)\\b", "tinyhat-emulate", 16 * MB },
     { "Win32", "win32", "roms/win32", "windows game download", " exe ", "\\b(windows|win32|wine)\\b", "wine", (gsize)2048 * MB },
     { "Win64", "win64", "roms/win64", "64-bit windows game download", " exe ", "\\b(windows|win64|x64|64-?bit)\\b", "wine", (gsize)2048 * MB },
+    { "Win16", "win16", "roms/win16", "windows 3.1 game download", " exe ", "\\b(windows 3(\\.[01x])?|win ?3\\.?[01x]?|win16|16-?bit)\\b", "wine", 512 * MB },
 };
 
-static const int radio_order[] = { 3, 4, 1, 6, 2, 7, 0, 5, 8, 9, 10, 11 };
+static const int radio_order[] = { 3, 4, 1, 6, 2, 7, 0, 5, 8, 9, 12, 10, 11 };
 static GtkWidget* radios[G_N_ELEMENTS(platforms)];
 
 static const Platform* plat = &platforms[0];
@@ -100,6 +101,11 @@ static gboolean is_windows(const Platform* p)
     return !strcmp(p->launcher, "wine");
 }
 
+static int win_kind(void)
+{
+    return strcmp(plat->dir, "win16") ? 1 : 2;
+}
+
 static gboolean available(const Platform* p)
 {
     char* found;
@@ -107,6 +113,8 @@ static gboolean available(const Platform* p)
     if (!is_windows(p))
         return TRUE;
     if (!strcmp(p->dir, "win64") && (uname(&u) || strcmp(u.machine, "x86_64")))
+        return FALSE;
+    if (!strcmp(p->dir, "win16") && (uname(&u) || (strcmp(u.machine, "x86_64") && !(u.machine[0] == 'i' && strstr(u.machine, "86")))))
         return FALSE;
     found = g_find_program_in_path("wine");
     g_free(found);
@@ -789,12 +797,7 @@ static gboolean spawn_game_run(const char* rom, gboolean run_setup, GError** err
 
 static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
 {
-    gboolean ok = spawn_game_run(rom, run_setup, err);
-    if (ok) {
-        char* av[] = { "tinyhat-achieve", "homebrew", NULL };
-        g_spawn_async(NULL, av, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
-    }
-    return ok;
+    return spawn_game_run(rom, run_setup, err);
 }
 
 static void notify(const char* summary, const char* body)
@@ -805,7 +808,7 @@ static void notify(const char* summary, const char* body)
         return;
     r = g_dbus_connection_call_sync(bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
         "org.freedesktop.Notifications", "Notify",
-        g_variant_new("(susss^as@a{sv}i)", "Tiny Hat Play", 0, "", summary, body, (const char* const[]) { NULL },
+        g_variant_new("(susss^as@a{sv}i)", "Homebrew Search", 0, "", summary, body, (const char* const[]) { NULL },
             g_variant_new_array(G_VARIANT_TYPE("{sv}"), NULL, 0), 8000),
         NULL, G_DBUS_CALL_FLAGS_NONE, 1000, NULL, NULL);
     if (r)
@@ -1719,16 +1722,16 @@ static int pe_header_ok(const char* path, int want_pe)
     for (size_t i = 0; i + 18 <= sn; i++) {
         if (!memcmp(stub + i, "run in DOS mode", 15)) {
             fclose(f);
-            return want_pe;
+            return want_pe == 1;
         }
     }
     off = (uint32_t)b[0x3c] | ((uint32_t)b[0x3d] << 8) | ((uint32_t)b[0x3e] << 16) | ((uint32_t)b[0x3f] << 24);
     if (off >= 0x40 && fseek(f, (long)off, SEEK_SET) == 0 && fread(sig, 1, 4, f) >= 2) {
         fclose(f);
         if (!memcmp(sig, "PE\0\0", 4))
-            return want_pe;
+            return want_pe == 1;
         if (!memcmp(sig, "NE", 2))
-            return 0;
+            return want_pe == 2;
         /* LE/LX are used by DOS/4GW extenders, so allow them for DOS */
         return !want_pe;
     }
@@ -1809,7 +1812,7 @@ static int rom_ok(const char* path)
         return ok;
     }
     if (is_windows(plat))
-        return pe_header_ok(path, 1) && pe_runs(path);
+        return pe_header_ok(path, win_kind()) && (win_kind() == 2 || pe_runs(path));
     if (!strcmp(plat->dir, "dos"))
         return dos_file_ok(path);
     if (!strcmp(plat->dir, "gba"))
@@ -1922,13 +1925,14 @@ static int name_affinity(const char* a, const char* b)
         return 2;
     while (pre < la && pre < lb && a[pre] == nb[pre])
         pre++;
-    return pre >= 4 ? 1 : 0;
+    return pre >= 4 || (la == 3 && pre == la) ? 1 : 0;
 }
 
 static int dos_junk(const char* ns)
 {
     static const char* prefixes[] = { "setup", "install", "setsound", "sndsetup", "catalog", "order", "readme", "manual",
-        "uninst", "dos4gw", "cwsdpmi", "univbe", "pkunzip", "pkunzjr", "loadfix", "mpscopy" };
+        "uninst", "dos4gw", "cwsdpmi", "univbe", "pkunzip", "pkunzjr", "loadfix", "mpscopy", "apogee", "vendor", "info",
+        "register", "ordrfrm", "ordform", "help", "hints", "deice", "loadpats", "unzip", "mouse", "config", "soundset" };
     for (size_t i = 0; i < G_N_ELEMENTS(prefixes); i++)
         if (!strncmp(ns, prefixes[i], strlen(prefixes[i])))
             return 1;
@@ -1971,7 +1975,7 @@ static void dos_scan(const char* dir, int depth, const char* game, const char* q
             g_free(p);
             continue;
         }
-        if ((is_windows(plat) && !pe_header_ok(p, 1))
+        if ((is_windows(plat) && !pe_header_ok(p, win_kind()))
             || (!strcmp(plat->dir, "dos") && !dos_file_ok(p))) {
             g_free(p);
             continue;
@@ -2154,7 +2158,7 @@ static char* root_installer(const char* dir)
         for (size_t i = 0; i < count && !found; i++)
             if (!g_ascii_strcasecmp(n, names[i])) {
                 char* p = g_build_filename(dir, n, NULL);
-                if (!ext_in(p, " exe ") || pe_header_ok(p, is_windows(plat)))
+                if (!ext_in(p, " exe ") || pe_header_ok(p, is_windows(plat) ? win_kind() : 0))
                     found = p;
                 else
                     g_free(p);
@@ -2398,9 +2402,47 @@ static GPtrArray* itch_search(const char* query)
     return results;
 }
 
+static void prefer_floppies(GPtrArray* cands)
+{
+    static const char* bulky[] = { "all", "editions", "collection", "compilation", "anthology", "complete", "pack", "bundle", "cd", "dvd" };
+    for (guint i = 0; i < cands->len; i++) {
+        Candidate* c = cands->pdata[i];
+        char *name = c->name ? g_strdup(c->name) : url_filename(c->url), *low = name ? g_ascii_strdown(name, -1) : NULL;
+        if (low) {
+            char** words = g_regex_split_simple("[^a-z0-9]+", low, 0, 0);
+            if (ext_in(low, " iso img bin cue mdf nrg ccd "))
+                c->score -= 300;
+            for (int w = 0; words[w]; w++)
+                for (size_t b = 0; b < G_N_ELEMENTS(bulky); b++)
+                    if (!strcmp(words[w], bulky[b]))
+                        c->score -= 100;
+            g_strfreev(words);
+        }
+        g_free(low);
+        g_free(name);
+    }
+    g_ptr_array_sort(cands, cand_cmp);
+    for (guint i = 0; i < cands->len && i < 8; i++) {
+        Candidate* c = cands->pdata[i];
+        if (c->page)
+            continue;
+        curl_off_t size = remote_size(c->url);
+        if (size <= 0)
+            continue;
+        if (size <= 3 * MB)
+            c->score += 300;
+        else if (size <= 16 * MB)
+            c->score += 100;
+        else if (size > 200 * MB)
+            c->score -= 200;
+    }
+}
+
 static char* try_candidates(GPtrArray* cands, const char* query)
 {
     char *rom = NULL, *cdir = cache_dir(), *work;
+    if (!strcmp(plat->dir, "dos"))
+        prefer_floppies(cands);
     g_ptr_array_sort(cands, cand_cmp);
     g_mkdir_with_parents(cdir, 0755);
     for (guint i = 0; i < cands->len && !rom; i++) {
@@ -3125,7 +3167,7 @@ int main(int argc, char** argv)
     gtk_init();
     GMainLoop* loop = g_main_loop_new(NULL, FALSE);
     win = gtk_window_new();
-    gtk_window_set_title(GTK_WINDOW(win), "Tiny Hat Play");
+    gtk_window_set_title(GTK_WINDOW(win), "Homebrew Search");
     gtk_window_set_default_size(GTK_WINDOW(win), 420, -1);
     g_signal_connect(win, "destroy", G_CALLBACK(on_destroy), loop);
     GtkEventController* keys = gtk_event_controller_key_new();
@@ -3170,7 +3212,7 @@ int main(int argc, char** argv)
     gtk_widget_set_tooltip_text(turbo_check, "Turn it off for early DOS games (around 1981-1987) that run too fast. Runs at about the speed of the original 4.77 MHz IBM PC.");
     gtk_widget_set_visible(turbo_check, FALSE);
     gtk_box_append(GTK_BOX(box), turbo_check);
-    ignore_cache_check = gtk_check_button_new_with_label("Ignore cached files");
+    ignore_cache_check = gtk_check_button_new_with_label("Ignore previously downloaded files");
     gtk_box_append(GTK_BOX(box), ignore_cache_check);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(radios[0]), TRUE);
     entry = gtk_entry_new();
