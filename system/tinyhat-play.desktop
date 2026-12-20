@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Download and run a homebrew game
+Name=Homebrew Search
 Icon=applications-games
-Comment=Type a freeware game name and press Play
+Comment=Search for freeware and homebrew games by name, then download and play them
 Exec=tinyhat-play
 Terminal=false
 Categories=Game;Emulator;

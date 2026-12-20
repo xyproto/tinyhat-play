@@ -9,6 +9,8 @@ When the system is offline, it does not search, but says so and lists the games 
 Included programs:
 
 * `tinyhat-play`, the GTK4 search and download window. `tinyhat-play --choose TITLE` shows a searchable list of the lines on stdin and prints the chosen one, which `tinyhat-emulate` uses for picking games.
+* `tinyhat-games`, the Game Library: a GTK4 launcher for installed games and a catalog (`/usr/share/tinyhat/games.tsv`) of free games, with Windows games installed into sandboxed Wine folders.
+* `tinyhat-getgame`, which installs, starts and uninstalls catalog games: `tinyhat-getgame --install|--run|--uninstall TITLE`.
 * `tinyhat-emulate`, which starts a game for one of the supported platforms, or lets you pick one from `~/roms/PLATFORM` and USB sticks: `tinyhat-emulate nes|snes|genesis|sms|gba|c64|zx [game]`.
 * `tinyhat-retro`, a small SDL3 libretro frontend, used for the NES, Genesis, Master System and ZX Spectrum cores, with gamepad support.
   Keyboard: the arrow keys, `S` or Space for B, `D` for A, `A` for Y, `W` for X, `Q` and `E` for L and R, Enter for Start and Right Shift for Select.
@@ -20,7 +22,7 @@ Included programs:
     make
     make install PREFIX=/usr DESTDIR="$pkgdir"
 
-Build dependencies: `gtk4`, `curl` and `sdl3`.
+Build dependencies: `gtk4`, `curl` and `sdl3`. The Game Library also uses `bubblewrap` at runtime.
 
 ## Supported emulators
 

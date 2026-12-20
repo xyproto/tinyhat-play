@@ -7,7 +7,7 @@ pkgdesc='Search for, download and play homebrew games for retro platforms'
 arch=(x86_64)
 url='https://github.com/xyproto/tinyhat-play'
 license=(BSD-3-Clause)
-depends=(curl glib2 gtk4 libarchive sdl3)
+depends=(bubblewrap curl glib2 gtk4 libarchive sdl3)
 makedepends=(git)
 optdepends=('zsnes: SNES games'
             'mgba-sdl: Game Boy Advance games'
@@ -15,6 +15,8 @@ optdepends=('zsnes: SNES games'
             'libretro-blastem: Sega Genesis and Master System games'
             'vice: C64 games'
             'dosbox-x: DOS games'
+            'wine: Windows games'
+            'scummvm: adventure games'
             'tic-80: TIC-80 games')
 source=("git+$url#tag=v$pkgver")
 b2sums=('SKIP')
