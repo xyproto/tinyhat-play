@@ -1,4 +1,4 @@
-# tinyhat-play
+# Homebrew Search
 
 A C+GTK frontend for searching for, downloading and playing a homebrew retro game.
 
@@ -42,4 +42,4 @@ On [Tiny Hat](https://roboticoverlords.org/tinyhat), `fuzzel`, `tinyhat-pick` an
 ### General info
 
 * License: BSD-3
-* Version: 1.3.11
+* Version: 1.3.12
