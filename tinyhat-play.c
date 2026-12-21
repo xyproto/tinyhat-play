@@ -17,3219 +17,3304 @@
 #define MAX_RESULTS 10
 #define MB (1024 * 1024)
 
-static GtkWidget *win, *entry, *button, *statuslbl, *setup_check, *turbo_check, *ignore_cache_check;
+static GtkWidget *win, *entry, *button, *statuslbl, *setup_check, *turbo_check,
+    *ignore_cache_check;
 static gboolean turbo_on = TRUE;
 #define DOS_SLOW_CYCLES "cycles=fixed 240"
 static gboolean busy = FALSE;
 static gboolean headless = FALSE;
 static gboolean headless_one = FALSE;
-static int host_is(const char* host, const char* domain);
+static int host_is(const char *host, const char *domain);
 static int play_ok = 0;
 static gboolean ddg_blocked = FALSE;
-static GHashTable* host_last = NULL;
-static GHashTable* host_limited = NULL;
-static CURLSH* share = NULL;
+static GHashTable *host_last = NULL;
+static GHashTable *host_limited = NULL;
+static CURLSH *share = NULL;
 static GMutex share_lock[CURL_LOCK_DATA_LAST];
 
-static char* url_host(const char* url);
+static char *url_host(const char *url);
 
-static char* url_site(const char* url)
-{
-    char *host = url_host(url), *site;
-    const char* p;
-    if (!host)
-        return NULL;
-    p = host + strlen(host);
-    for (int dots = 0; p > host; p--)
-        if (p[-1] == '.' && ++dots == 2)
-            break;
-    site = g_strdup(p);
-    g_free(host);
-    return site;
+static char *url_site(const char *url) {
+  char *host = url_host(url), *site;
+  const char *p;
+  if (!host)
+    return NULL;
+  p = host + strlen(host);
+  for (int dots = 0; p > host; p--)
+    if (p[-1] == '.' && ++dots == 2)
+      break;
+  site = g_strdup(p);
+  g_free(host);
+  return site;
 }
 
-static const char* archive_exts = " zip 7z rar gz tgz bz2 xz ";
+static const char *archive_exts = " zip 7z rar gz tgz bz2 xz ";
 
 typedef struct {
-    const char* name;
-    const char* dir;
-    const char* romdir;
-    const char* search;
-    const char* exts;
-    const char* keywords;
-    const char* launcher;
-    gsize max;
+  const char *name;
+  const char *dir;
+  const char *romdir;
+  const char *search;
+  const char *exts;
+  const char *keywords;
+  const char *launcher;
+  gsize max;
 } Platform;
 
 static const Platform platforms[] = {
-    { "SNES", "snes", "roms/SNES", "snes rom", " sfc smc fig swc ", "\\b(snes|super nintendo|super famicom|sfc)\\b", "tinyhat-emulate", 64 * MB },
-    { "GBA", "gba", "roms/gba", "gba rom", " gba ", "\\b(gba|game ?boy advance)\\b", "tinyhat-emulate", 64 * MB },
-    { "Sega Genesis", "genesis", "roms/genesis", "sega genesis rom", " md gen smd bin ", "\\b(genesis|mega ?drive)\\b", "tinyhat-emulate", 32 * MB },
-    { "C64", "c64", "roms/c64", "c64 game", " d64 d71 d81 g64 prg t64 tap crt p00 ", "\\b(commodore ?64|c64)\\b", "tinyhat-emulate", 16 * MB },
-    { "DOS", "dos", "roms/DOS", "DOS download", " exe com bat iso img ", "\\b(dos|ms-?dos)\\b", "tinyhat-dosbox", 700 * MB },
-    { "TIC-80", "tic80", "roms/tic80", "tic-80 game", " tic tic80 ", "\\b(tic-?80)\\b", "tic80", 16 * MB },
-    { "NES", "nes", "roms/NES", "nes rom", " nes fds unf unif ", "\\b(nes|famicom|nintendo entertainment system)\\b", "tinyhat-emulate", 8 * MB },
-    { "Sega Master System", "sms", "roms/sms", "sega master system rom", " sms gg ", "\\b(master ?system|sms|game ?gear)\\b", "tinyhat-emulate", 8 * MB },
-    { "CHIP-8", "chip8", "roms/chip8", "chip-8 rom", " ch8 c8 sc8 xo8 ", "\\b(chip-?8|super-?chip|xo-?chip|octo)\\b", "octo-run", MB },
-    { "ZX Spectrum", "zx", "roms/zx", "zx spectrum game", " tap tzx z80 sna szx dsk trd scl ", "\\b(zx ?spectrum|speccy)\\b", "tinyhat-emulate", 16 * MB },
-    { "Win32", "win32", "roms/win32", "windows game download", " exe ", "\\b(windows|win32|wine)\\b", "wine", (gsize)2048 * MB },
-    { "Win64", "win64", "roms/win64", "64-bit windows game download", " exe ", "\\b(windows|win64|x64|64-?bit)\\b", "wine", (gsize)2048 * MB },
-    { "Win16", "win16", "roms/win16", "windows 3.1 game download", " exe ", "\\b(windows 3(\\.[01x])?|win ?3\\.?[01x]?|win16|16-?bit)\\b", "wine", 512 * MB },
+    {"SNES", "snes", "roms/SNES", "snes rom", " sfc smc fig swc ",
+     "\\b(snes|super nintendo|super famicom|sfc)\\b", "tinyhat-emulate",
+     64 * MB},
+    {"GBA", "gba", "roms/gba", "gba rom", " gba ",
+     "\\b(gba|game ?boy advance)\\b", "tinyhat-emulate", 64 * MB},
+    {"Sega Genesis", "genesis", "roms/genesis", "sega genesis rom",
+     " md gen smd bin ", "\\b(genesis|mega ?drive)\\b", "tinyhat-emulate",
+     32 * MB},
+    {"C64", "c64", "roms/c64", "c64 game",
+     " d64 d71 d81 g64 prg t64 tap crt p00 ", "\\b(commodore ?64|c64)\\b",
+     "tinyhat-emulate", 16 * MB},
+    {"DOS", "dos", "roms/DOS", "DOS download", " exe com bat iso img ",
+     "\\b(dos|ms-?dos)\\b", "tinyhat-dosbox", 700 * MB},
+    {"TIC-80", "tic80", "roms/tic80", "tic-80 game", " tic tic80 ",
+     "\\b(tic-?80)\\b", "tic80", 16 * MB},
+    {"NES", "nes", "roms/NES", "nes rom", " nes fds unf unif ",
+     "\\b(nes|famicom|nintendo entertainment system)\\b", "tinyhat-emulate",
+     8 * MB},
+    {"Sega Master System", "sms", "roms/sms", "sega master system rom",
+     " sms gg ", "\\b(master ?system|sms|game ?gear)\\b", "tinyhat-emulate",
+     8 * MB},
+    {"CHIP-8", "chip8", "roms/chip8", "chip-8 rom", " ch8 c8 sc8 xo8 ",
+     "\\b(chip-?8|super-?chip|xo-?chip|octo)\\b", "octo-run", MB},
+    {"ZX Spectrum", "zx", "roms/zx", "zx spectrum game",
+     " tap tzx z80 sna szx dsk trd scl ", "\\b(zx ?spectrum|speccy)\\b",
+     "tinyhat-emulate", 16 * MB},
+    {"Win32", "win32", "roms/win32", "windows game download", " exe ",
+     "\\b(windows|win32|wine)\\b", "wine", (gsize)2048 * MB},
+    {"Win64", "win64", "roms/win64", "64-bit windows game download", " exe ",
+     "\\b(windows|win64|x64|64-?bit)\\b", "wine", (gsize)2048 * MB},
+    {"Win16", "win16", "roms/win16", "windows 3.1 game download", " exe ",
+     "\\b(windows 3(\\.[01x])?|win ?3\\.?[01x]?|win16|16-?bit)\\b", "wine",
+     512 * MB},
 };
 
-static const int radio_order[] = { 3, 4, 1, 6, 2, 7, 0, 5, 8, 9, 12, 10, 11 };
-static GtkWidget* radios[G_N_ELEMENTS(platforms)];
+static const int radio_order[] = {3, 4, 1, 6, 2, 7, 0, 5, 8, 9, 12, 10, 11};
+static GtkWidget *radios[G_N_ELEMENTS(platforms)];
 
-static const Platform* plat = &platforms[0];
+static const Platform *plat = &platforms[0];
 
 typedef struct {
-    char* url;
-    char* page;
-    char* name;
-    int score;
-    int direct;
+  char *url;
+  char *page;
+  char *name;
+  int score;
+  int direct;
 } Candidate;
 
-static const char* home(void)
-{
-    const char* h = g_get_home_dir();
-    return h && *h ? h : "/tmp";
+static const char *home(void) {
+  const char *h = g_get_home_dir();
+  return h && *h ? h : "/tmp";
 }
 
-static gboolean is_windows(const Platform* p)
-{
-    return !strcmp(p->launcher, "wine");
+static gboolean is_windows(const Platform *p) {
+  return !strcmp(p->launcher, "wine");
 }
 
-static int win_kind(void)
-{
-    return strcmp(plat->dir, "win16") ? 1 : 2;
-}
+static int win_kind(void) { return strcmp(plat->dir, "win16") ? 1 : 2; }
 
-static gboolean available(const Platform* p)
-{
-    char* found;
-    struct utsname u;
-    if (!is_windows(p))
-        return TRUE;
-    if (!strcmp(p->dir, "win64") && (uname(&u) || strcmp(u.machine, "x86_64")))
-        return FALSE;
-    if (!strcmp(p->dir, "win16") && (uname(&u) || (strcmp(u.machine, "x86_64") && !(u.machine[0] == 'i' && strstr(u.machine, "86")))))
-        return FALSE;
-    found = g_find_program_in_path("wine");
-    g_free(found);
-    return found != NULL;
+static gboolean available(const Platform *p) {
+  char *found;
+  struct utsname u;
+  if (!is_windows(p))
+    return TRUE;
+  if (!strcmp(p->dir, "win64") && (uname(&u) || strcmp(u.machine, "x86_64")))
+    return FALSE;
+  if (!strcmp(p->dir, "win16") &&
+      (uname(&u) || (strcmp(u.machine, "x86_64") &&
+                     !(u.machine[0] == 'i' && strstr(u.machine, "86")))))
+    return FALSE;
+  found = g_find_program_in_path("wine");
+  g_free(found);
+  return found != NULL;
 }
 
 static gboolean online(void);
 
-static char* rom_dir_for(const Platform* p)
-{
-    return g_build_filename(home(), p->romdir, NULL);
+static char *rom_dir_for(const Platform *p) {
+  return g_build_filename(home(), p->romdir, NULL);
 }
 
-static char* rom_dir(void)
-{
-    return rom_dir_for(plat);
+static char *rom_dir(void) { return rom_dir_for(plat); }
+
+static char *cache_dir(void) {
+  return g_build_filename(g_get_user_cache_dir(), "tinyhat-play", NULL);
 }
 
-static char* cache_dir(void)
-{
-    return g_build_filename(g_get_user_cache_dir(), "tinyhat-play", NULL);
+static void norm(const char *in, char *out, size_t n) {
+  size_t j = 0;
+  for (size_t i = 0; in[i] && j + 1 < n; i++)
+    if (isalnum((unsigned char)in[i]))
+      out[j++] = (char)tolower((unsigned char)in[i]);
+  out[j] = '\0';
 }
 
-static void norm(const char* in, char* out, size_t n)
-{
-    size_t j = 0;
-    for (size_t i = 0; in[i] && j + 1 < n; i++)
-        if (isalnum((unsigned char)in[i]))
-            out[j++] = (char)tolower((unsigned char)in[i]);
-    out[j] = '\0';
+static char *stem(const char *name) {
+  char *b = g_path_get_basename(name);
+  char *dot = strrchr(b, '.');
+  if (dot && dot != b)
+    *dot = '\0';
+  return b;
 }
 
-static char* stem(const char* name)
-{
-    char* b = g_path_get_basename(name);
-    char* dot = strrchr(b, '.');
-    if (dot && dot != b)
-        *dot = '\0';
-    return b;
-}
-
-static int ext_in(const char* name, const char* bag)
-{
-    const char* dot = strrchr(name, '.');
-    char e[16], hit[20];
-    size_t j = 0;
-    if (!dot || !dot[1])
-        return 0;
-    for (size_t i = 1; dot[i] && j + 1 < sizeof(e); i++)
-        e[j++] = (char)tolower((unsigned char)dot[i]);
-    e[j] = '\0';
-    snprintf(hit, sizeof(hit), " %s ", e);
-    return strstr(bag, hit) != NULL;
-}
-
-static void norm_ends(const char* in, char* out, unsigned char* ends, size_t n)
-{
-    size_t j = 0;
-    for (size_t i = 0; in[i] && j + 1 < n; i++) {
-        unsigned char c = (unsigned char)in[i], next = (unsigned char)in[i + 1];
-        if (!isalnum(c))
-            continue;
-        out[j] = (char)tolower(c);
-        ends[++j] = !isalnum(next) || (isalpha(c) && isdigit(next));
-    }
-    out[j] = '\0';
-    ends[j] = 1;
-}
-
-static int find_word(const char* hay, const unsigned char* ends, const char* w)
-{
-    size_t len = strlen(w);
-    for (const char* at = strstr(hay, w); at; at = strstr(at + 1, w))
-        if (ends[(size_t)(at - hay) + len])
-            return 1;
+static int ext_in(const char *name, const char *bag) {
+  const char *dot = strrchr(name, '.');
+  char e[16], hit[20];
+  size_t j = 0;
+  if (!dot || !dot[1])
     return 0;
+  for (size_t i = 1; dot[i] && j + 1 < sizeof(e); i++)
+    e[j++] = (char)tolower((unsigned char)dot[i]);
+  e[j] = '\0';
+  snprintf(hit, sizeof(hit), " %s ", e);
+  return strstr(bag, hit) != NULL;
 }
 
-static int filler_word(const char* w)
-{
-    static const char* const fillers[] = { "the", "of", "a", "an", "and", NULL };
-    for (int i = 0; fillers[i]; i++)
-        if (!strcmp(w, fillers[i]))
-            return 1;
-    return 0;
+static void norm_ends(const char *in, char *out, unsigned char *ends,
+                      size_t n) {
+  size_t j = 0;
+  for (size_t i = 0; in[i] && j + 1 < n; i++) {
+    unsigned char c = (unsigned char)in[i], next = (unsigned char)in[i + 1];
+    if (!isalnum(c))
+      continue;
+    out[j] = (char)tolower(c);
+    ends[++j] = !isalnum(next) || (isalpha(c) && isdigit(next));
+  }
+  out[j] = '\0';
+  ends[j] = 1;
 }
 
-static int archive_name(const char* name)
-{
-    return ext_in(name, archive_exts) || (is_windows(plat) && ext_in(name, " iso "));
+static int find_word(const char *hay, const unsigned char *ends,
+                     const char *w) {
+  size_t len = strlen(w);
+  for (const char *at = strstr(hay, w); at; at = strstr(at + 1, w))
+    if (ends[(size_t)(at - hay) + len])
+      return 1;
+  return 0;
 }
 
-static int match_score(const char* query, const char* name)
-{
-    char nq[256], nn[512];
-    unsigned char ends[512] = { 0 };
-    char* s = stem(name);
-    char** words = g_regex_split_simple("[^A-Za-z0-9]+", query, 0, 0);
-    int total = 0, hits = 0;
-    norm(query, nq, sizeof(nq));
-    norm_ends(s, nn, ends, sizeof(nn));
-    g_free(s);
-    if (!nq[0] || !nn[0]) {
-        g_strfreev(words);
-        return 0;
-    }
-    if (!strcmp(nq, nn)) {
-        g_strfreev(words);
-        return 1000;
-    }
-    for (int i = 0; words[i]; i++) {
-        char w[128];
-        norm(words[i], w, sizeof(w));
-        if (strlen(w) < 2 || filler_word(w))
-            continue;
-        total++;
-        if (find_word(nn, ends, w))
-            hits++;
-    }
+static int filler_word(const char *w) {
+  static const char *const fillers[] = {"the", "of", "a", "an", "and", NULL};
+  for (int i = 0; fillers[i]; i++)
+    if (!strcmp(w, fillers[i]))
+      return 1;
+  return 0;
+}
+
+static int archive_name(const char *name) {
+  return ext_in(name, archive_exts) ||
+         (is_windows(plat) && ext_in(name, " iso "));
+}
+
+static int match_score(const char *query, const char *name) {
+  char nq[256], nn[512];
+  unsigned char ends[512] = {0};
+  char *s = stem(name);
+  char **words = g_regex_split_simple("[^A-Za-z0-9]+", query, 0, 0);
+  int total = 0, hits = 0;
+  norm(query, nq, sizeof(nq));
+  norm_ends(s, nn, ends, sizeof(nn));
+  g_free(s);
+  if (!nq[0] || !nn[0]) {
     g_strfreev(words);
-    if (find_word(nn, ends, nq))
-        return 500 - (int)(strlen(nn) - strlen(nq));
-    if (total && hits == total)
-        return 100 + hits;
     return 0;
+  }
+  if (!strcmp(nq, nn)) {
+    g_strfreev(words);
+    return 1000;
+  }
+  for (int i = 0; words[i]; i++) {
+    char w[128];
+    norm(words[i], w, sizeof(w));
+    if (strlen(w) < 2 || filler_word(w))
+      continue;
+    total++;
+    if (find_word(nn, ends, w))
+      hits++;
+  }
+  g_strfreev(words);
+  if (find_word(nn, ends, nq))
+    return 500 - (int)(strlen(nn) - strlen(nq));
+  if (total && hits == total)
+    return 100 + hits;
+  return 0;
 }
 
-static char* index_path(void)
-{
-    char* c = cache_dir();
-    char* p = g_build_filename(c, "index", NULL);
-    g_free(c);
-    return p;
+static char *index_path(void) {
+  char *c = cache_dir();
+  char *p = g_build_filename(c, "index", NULL);
+  g_free(c);
+  return p;
 }
 
-static char* index_key(const char* query, const Platform* p)
-{
-    char nq[256];
-    norm(query, nq, sizeof(nq));
-    return g_strdup_printf("%s/%s", p->dir, nq);
+static char *index_key(const char *query, const Platform *p) {
+  char nq[256];
+  norm(query, nq, sizeof(nq));
+  return g_strdup_printf("%s/%s", p->dir, nq);
 }
 
-static int dos_file_ok(const char* path);
-static int name_affinity(const char* a, const char* b);
-static void dos_scan(const char* dir, int depth, const char* game, const char* query, char** best, int* best_rank,
-    int* best_depth);
+static int dos_file_ok(const char *path);
+static int name_affinity(const char *a, const char *b);
+static void dos_scan(const char *dir, int depth, const char *game,
+                     const char *query, char **best, int *best_rank,
+                     int *best_depth);
 
-static char* index_lookup(const char* query, const Platform* p)
-{
-    char *key = index_key(query, p), *path = index_path(), *data = NULL, *found = NULL;
-    if (g_file_get_contents(path, &data, NULL, NULL)) {
-        char** lines = g_strsplit(data, "\n", -1);
-        for (int i = 0; lines[i] && !found; i++) {
-            char* tab = strchr(lines[i], '\t');
-            if (!tab)
-                continue;
-            *tab = '\0';
-            if (!strcmp(lines[i], key) && g_file_test(tab + 1, G_FILE_TEST_IS_REGULAR)
-                && (strcmp(p->dir, "dos") || dos_file_ok(tab + 1)))
-                found = g_strdup(tab + 1);
-        }
-        g_strfreev(lines);
-        g_free(data);
-    }
-    g_free(path);
-    g_free(key);
-    return found;
-}
-
-static void index_add(const char* query, const char* rom, const Platform* p)
-{
-    char *key = index_key(query, p), *c = cache_dir(), *path = index_path();
-    FILE* f;
-    g_mkdir_with_parents(c, 0755);
-    if (key[0] && (f = fopen(path, "a"))) {
-        fprintf(f, "%s\t%s\n", key, rom);
-        fclose(f);
-    }
-    g_free(c);
-    g_free(path);
-    g_free(key);
-}
-
-static void search_cache_save(const char* query, GPtrArray* results);
-
-typedef struct {
-    char* rom;
-    char* query;
-    gboolean run_setup;
-    GPtrArray* search_results;
-} Launch;
-
-static char* find_cached(const char* query, const Platform** found_plat)
-{
-    char* best_path = NULL;
-    int best_score = 0;
-    const Platform* best_plat = NULL;
-    for (size_t i = 0; i < G_N_ELEMENTS(platforms); i++) {
-        const Platform* p = &platforms[i];
-        char *hit, *dir;
-        DIR* d;
-        struct dirent* e;
-        if (((!headless || headless_one) && p != plat) || !available(p))
-            continue;
-        hit = index_lookup(query, p);
-        if (hit) {
-            if (found_plat)
-                *found_plat = p;
-            return hit;
-        }
-        dir = rom_dir_for(p);
-        d = opendir(dir);
-        if (d) {
-            while ((e = readdir(d))) {
-                int s;
-                if (e->d_name[0] == '.')
-                    continue;
-                if (!strcmp(p->dir, "dos")) {
-                    char *sub = g_build_filename(dir, e->d_name, NULL), *exe = NULL, ns[64], *st;
-                    const Platform* saved = plat;
-                    int rank = 0, depth = 0;
-                    if (!g_file_test(sub, G_FILE_TEST_IS_DIR) || g_file_test(sub, G_FILE_TEST_IS_SYMLINK)) {
-                        g_free(sub);
-                        continue;
-                    }
-                    plat = p;
-                    dos_scan(sub, 0, NULL, query, &exe, &rank, &depth);
-                    plat = saved;
-                    g_free(sub);
-                    if (!exe)
-                        continue;
-                    st = stem(exe);
-                    norm(st, ns, sizeof(ns));
-                    g_free(st);
-                    s = MAX(match_score(query, e->d_name), match_score(query, exe));
-                    if (!s)
-                        s = name_affinity(ns, query) * 150;
-                    if (s > best_score) {
-                        g_free(best_path);
-                        best_path = exe;
-                        best_score = s;
-                        best_plat = p;
-                    } else {
-                        g_free(exe);
-                    }
-                    continue;
-                }
-                if (!ext_in(e->d_name, p->exts))
-                    continue;
-                s = match_score(query, e->d_name);
-                if (s > best_score) {
-                    char* path = g_build_filename(dir, e->d_name, NULL);
-                    g_free(best_path);
-                    best_path = path;
-                    best_score = s;
-                    best_plat = p;
-                }
-            }
-            closedir(d);
-        }
-        g_free(dir);
-    }
-    if (best_path && found_plat)
-        *found_plat = best_plat;
-    return best_path;
-}
-
-static gboolean status_idle(gpointer data)
-{
-    gtk_label_set_text(GTK_LABEL(statuslbl), data);
-    g_free(data);
-    return G_SOURCE_REMOVE;
-}
-
-static void status(const char* fmt, ...)
-{
-    va_list ap;
-    va_start(ap, fmt);
-    if (headless) {
-        char* m = g_strdup_vprintf(fmt, ap);
-        puts(m);
-        g_free(m);
-    } else {
-        g_idle_add(status_idle, g_strdup_vprintf(fmt, ap));
-    }
-    va_end(ap);
-}
-
-static void set_controls(gboolean active)
-{
-    busy = !active;
-    if (headless)
-        return;
-    if (!active)
-        gtk_window_set_focus(GTK_WINDOW(win), NULL);
-    gtk_widget_set_sensitive(button, active);
-    gtk_widget_set_sensitive(entry, active);
-    if (setup_check)
-        gtk_widget_set_sensitive(setup_check, active);
-    if (turbo_check)
-        gtk_widget_set_sensitive(turbo_check, active);
-    if (ignore_cache_check)
-        gtk_widget_set_sensitive(ignore_cache_check, active);
-    for (size_t i = 0; i < G_N_ELEMENTS(radios); i++)
-        if (radios[i])
-            gtk_widget_set_sensitive(radios[i], active);
-    if (active)
-        gtk_widget_grab_focus(entry);
-}
-
-static char* find_dos_setup(const char* rom)
-{
-    char* dir = g_path_get_dirname(rom);
-    GDir* d = g_dir_open(dir, 0, NULL);
-    const char* n;
-    char* found = NULL;
-    size_t found_rank = 0;
-    static const char* names[] = { "setup", "setsound", "sndsetup", "sound", "config" };
-    if (!d) {
-        g_free(dir);
-        return NULL;
-    }
-    while ((n = g_dir_read_name(d))) {
-        char *p, *st, ns[64];
-        if (!ext_in(n, " exe com bat "))
-            continue;
-        st = stem(n);
-        norm(st, ns, sizeof(ns));
-        g_free(st);
-        for (size_t i = 0; i < G_N_ELEMENTS(names) && (!found || i < found_rank); i++) {
-            if (strcmp(ns, names[i]))
-                continue;
-            p = g_build_filename(dir, n, NULL);
-            if (dos_file_ok(p)) {
-                g_free(found);
-                found = p;
-                found_rank = i;
-            } else {
-                g_free(p);
-            }
-            break;
-        }
-    }
-    g_dir_close(d);
-    g_free(dir);
-    return found;
-}
-
-typedef struct {
-    char* exe;
-    char* args;
-} BatStep;
-
-static void bat_step_free(gpointer p)
-{
-    BatStep* s = p;
-    g_free(s->exe);
-    g_free(s->args);
-    g_free(s);
-}
-
-static char* dos_resolve_cmd(const char* dir, const char* cmd)
-{
-    static const char* exts[] = { "", ".com", ".exe", ".bat" };
-    char* clean = g_strdup(cmd);
-    char* slash;
-    for (char* p = clean; *p; p++)
-        if (*p == '\\')
-            *p = '/';
-    slash = strrchr(clean, '/');
-    const char* base = slash ? slash + 1 : clean;
-    char* sub = slash ? g_strndup(clean, (gsize)(slash - clean)) : NULL;
-    char* search_dir = (sub && sub[0] && sub[1] != ':') ? g_build_filename(dir, sub, NULL) : g_strdup(dir);
-    GDir* d = g_dir_open(search_dir, 0, NULL);
-    char* found = NULL;
-    if (d) {
-        GPtrArray* names = g_ptr_array_new_with_free_func(g_free);
-        const char* n;
-        while ((n = g_dir_read_name(d)))
-            g_ptr_array_add(names, g_strdup(n));
-        g_dir_close(d);
-        for (size_t e = 0; e < G_N_ELEMENTS(exts) && !found; e++) {
-            char* target = g_strconcat(base, exts[e], NULL);
-            for (guint i = 0; i < names->len; i++) {
-                const char* fn = names->pdata[i];
-                if (!g_ascii_strcasecmp(fn, target)) {
-                    char* full = g_build_filename(search_dir, fn, NULL);
-                    if (g_file_test(full, G_FILE_TEST_IS_REGULAR)) {
-                        found = full;
-                        break;
-                    }
-                    g_free(full);
-                }
-            }
-            g_free(target);
-        }
-        g_ptr_array_free(names, TRUE);
-    }
-    g_free(search_dir);
-    g_free(sub);
-    g_free(clean);
-    return found;
-}
-
-static char* bat_expand_vars(const char* line, GHashTable* vars)
-{
-    GString* out = g_string_new(NULL);
-    for (const char* p = line; *p;) {
-        if (*p == '%' && isdigit((unsigned char)p[1])) {
-            p += 2;
-        } else if (*p == '%' && p[1] == '%') {
-            g_string_append_c(out, '%');
-            p += 2;
-        } else if (*p == '%') {
-            const char* end = strchr(p + 1, '%');
-            if (end && end > p + 1) {
-                char* key = g_ascii_strup(p + 1, (gssize)(end - (p + 1)));
-                const char* val = g_hash_table_lookup(vars, key);
-                if (val)
-                    g_string_append(out, val);
-                g_free(key);
-                p = end + 1;
-                continue;
-            }
-            g_string_append_c(out, *p++);
-        } else {
-            g_string_append_c(out, *p++);
-        }
-    }
-    return g_string_free(out, FALSE);
-}
-
-static void expand_bat_rec(const char* bat_path, GPtrArray* steps, GHashTable* vars, GHashTable* visited, int depth)
-{
-    char* data = NULL;
-    char* dir;
-    char** lines;
-    if (depth > 8 || g_hash_table_contains(visited, bat_path))
-        return;
-    g_hash_table_add(visited, g_strdup(bat_path));
-    if (!g_file_get_contents(bat_path, &data, NULL, NULL))
-        return;
-    dir = g_path_get_dirname(bat_path);
-    lines = g_strsplit(data, "\n", -1);
-    for (int i = 0; lines[i]; i++) {
-        char* raw = g_strstrip(lines[i]);
-        while (*raw == '@')
-            raw++;
-        while (isspace((unsigned char)*raw))
-            raw++;
-        if (!*raw || *raw == ':' || (!g_ascii_strncasecmp(raw, "rem", 3) && (!raw[3] || isspace((unsigned char)raw[3]))))
-            continue;
-        char* line = g_strstrip(bat_expand_vars(raw, vars));
-        if (!*line) {
-            g_free(line);
-            continue;
-        }
-        char* sp = line;
-        while (*sp && !isspace((unsigned char)*sp) && *sp != '=')
-            sp++;
-        char* kw = g_ascii_strdown(line, (gssize)(sp - line));
-        char* rest = sp;
-        while (isspace((unsigned char)*rest))
-            rest++;
-        if (!strcmp(kw, "echo") || !strcmp(kw, "cls") || !strcmp(kw, "pause") || !strcmp(kw, "verify")
-            || !strcmp(kw, "break") || !strcmp(kw, "prompt") || !strcmp(kw, "path") || !strcmp(kw, "goto")) {
-            g_free(kw);
-            g_free(line);
-            continue;
-        }
-        if (!strcmp(kw, "set")) {
-            char* eq = strchr(rest, '=');
-            if (eq && eq > rest) {
-                char* k = g_ascii_strup(rest, (gssize)(eq - rest));
-                g_hash_table_replace(vars, g_strstrip(k), g_strdup(eq + 1));
-            }
-            g_free(kw);
-            g_free(line);
-            continue;
-        }
-        if (!strcmp(kw, "cd") || !strcmp(kw, "chdir")) {
-            if (*rest && strcmp(rest, ".") && strcmp(rest, "\\")) {
-                char* sub = g_strdup(rest);
-                for (char* p = sub; *p; p++)
-                    if (*p == '\\')
-                        *p = '/';
-                char* next_dir = g_build_filename(dir, sub, NULL);
-                if (g_file_test(next_dir, G_FILE_TEST_IS_DIR)) {
-                    g_free(dir);
-                    dir = next_dir;
-                } else {
-                    g_free(next_dir);
-                }
-                g_free(sub);
-            }
-            g_free(kw);
-            g_free(line);
-            continue;
-        }
-        char* cmd_line = (!strcmp(kw, "call") || !strcmp(kw, "lh") || !strcmp(kw, "loadhigh")) ? rest : line;
-        g_free(kw);
-        if (!*cmd_line) {
-            g_free(line);
-            continue;
-        }
-        char* end_tok = cmd_line;
-        while (*end_tok && !isspace((unsigned char)*end_tok))
-            end_tok++;
-        char* cmd = g_strndup(cmd_line, (gsize)(end_tok - cmd_line));
-        char* args = g_strstrip(g_strdup(end_tok));
-        char* resolved = dos_resolve_cmd(dir, cmd);
-        if (resolved) {
-            if (ext_in(resolved, " bat ")) {
-                expand_bat_rec(resolved, steps, vars, visited, depth + 1);
-                g_free(resolved);
-                g_free(args);
-            } else {
-                BatStep* s = g_new0(BatStep, 1);
-                s->exe = resolved;
-                s->args = *args ? args : NULL;
-                if (!s->args)
-                    g_free(args);
-                g_ptr_array_add(steps, s);
-            }
-        } else {
-            g_free(args);
-        }
-        g_free(cmd);
-        g_free(line);
+static char *index_lookup(const char *query, const Platform *p) {
+  char *key = index_key(query, p), *path = index_path(), *data = NULL,
+       *found = NULL;
+  if (g_file_get_contents(path, &data, NULL, NULL)) {
+    char **lines = g_strsplit(data, "\n", -1);
+    for (int i = 0; lines[i] && !found; i++) {
+      char *tab = strchr(lines[i], '\t');
+      if (!tab)
+        continue;
+      *tab = '\0';
+      if (!strcmp(lines[i], key) &&
+          g_file_test(tab + 1, G_FILE_TEST_IS_REGULAR) &&
+          (strcmp(p->dir, "dos") || dos_file_ok(tab + 1)))
+        found = g_strdup(tab + 1);
     }
     g_strfreev(lines);
-    g_free(dir);
     g_free(data);
+  }
+  g_free(path);
+  g_free(key);
+  return found;
 }
 
-static GPtrArray* expand_bat(const char* target)
-{
-    GPtrArray* steps = g_ptr_array_new_with_free_func(bat_step_free);
-    if (ext_in(target, " bat ")) {
-        GHashTable* vars = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-        GHashTable* visited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-        expand_bat_rec(target, steps, vars, visited, 0);
-        g_hash_table_destroy(visited);
-        g_hash_table_destroy(vars);
+static void index_add(const char *query, const char *rom, const Platform *p) {
+  char *key = index_key(query, p), *c = cache_dir(), *path = index_path();
+  FILE *f;
+  g_mkdir_with_parents(c, 0755);
+  if (key[0] && (f = fopen(path, "a"))) {
+    fprintf(f, "%s\t%s\n", key, rom);
+    fclose(f);
+  }
+  g_free(c);
+  g_free(path);
+  g_free(key);
+}
+
+static void search_cache_save(const char *query, GPtrArray *results);
+
+typedef struct {
+  char *rom;
+  char *query;
+  gboolean run_setup;
+  GPtrArray *search_results;
+} Launch;
+
+static char *find_cached(const char *query, const Platform **found_plat) {
+  char *best_path = NULL;
+  int best_score = 0;
+  const Platform *best_plat = NULL;
+  for (size_t i = 0; i < G_N_ELEMENTS(platforms); i++) {
+    const Platform *p = &platforms[i];
+    char *hit, *dir;
+    DIR *d;
+    struct dirent *e;
+    if (((!headless || headless_one) && p != plat) || !available(p))
+      continue;
+    hit = index_lookup(query, p);
+    if (hit) {
+      if (found_plat)
+        *found_plat = p;
+      return hit;
     }
-    if (!steps->len && !ext_in(target, " bat ")) {
-        BatStep* s = g_new0(BatStep, 1);
-        s->exe = g_strdup(target);
-        g_ptr_array_add(steps, s);
+    dir = rom_dir_for(p);
+    d = opendir(dir);
+    if (d) {
+      while ((e = readdir(d))) {
+        int s;
+        if (e->d_name[0] == '.')
+          continue;
+        if (!strcmp(p->dir, "dos")) {
+          char *sub = g_build_filename(dir, e->d_name, NULL), *exe = NULL,
+               ns[64], *st;
+          const Platform *saved = plat;
+          int rank = 0, depth = 0;
+          if (!g_file_test(sub, G_FILE_TEST_IS_DIR) ||
+              g_file_test(sub, G_FILE_TEST_IS_SYMLINK)) {
+            g_free(sub);
+            continue;
+          }
+          plat = p;
+          dos_scan(sub, 0, NULL, query, &exe, &rank, &depth);
+          plat = saved;
+          g_free(sub);
+          if (!exe)
+            continue;
+          st = stem(exe);
+          norm(st, ns, sizeof(ns));
+          g_free(st);
+          s = MAX(match_score(query, e->d_name), match_score(query, exe));
+          if (!s)
+            s = name_affinity(ns, query) * 150;
+          if (s > best_score) {
+            g_free(best_path);
+            best_path = exe;
+            best_score = s;
+            best_plat = p;
+          } else {
+            g_free(exe);
+          }
+          continue;
+        }
+        if (!ext_in(e->d_name, p->exts))
+          continue;
+        s = match_score(query, e->d_name);
+        if (s > best_score) {
+          char *path = g_build_filename(dir, e->d_name, NULL);
+          g_free(best_path);
+          best_path = path;
+          best_score = s;
+          best_plat = p;
+        }
+      }
+      closedir(d);
     }
-    return steps;
+    g_free(dir);
+  }
+  if (best_path && found_plat)
+    *found_plat = best_plat;
+  return best_path;
 }
 
-static void close_window(GtkWindow* w)
-{
-    gtk_window_set_focus(w, NULL);
-    gtk_window_destroy(w);
+static gboolean status_idle(gpointer data) {
+  gtk_label_set_text(GTK_LABEL(statuslbl), data);
+  g_free(data);
+  return G_SOURCE_REMOVE;
 }
 
-static char* dosbox_dir(void)
-{
-    char* d = g_build_filename(g_get_user_cache_dir(), "dosbox-x_drive", NULL);
-    g_mkdir_with_parents(d, 0755);
-    return d;
+static void status(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  if (headless) {
+    char *m = g_strdup_vprintf(fmt, ap);
+    puts(m);
+    g_free(m);
+  } else {
+    g_idle_add(status_idle, g_strdup_vprintf(fmt, ap));
+  }
+  va_end(ap);
 }
 
-static char* dos_mount_cmd(const char* dir)
-{
-    return strchr(dir, ' ') ? g_strdup_printf("mount c \"%s\"", dir) : g_strdup_printf("mount c %s", dir);
+static void set_controls(gboolean active) {
+  busy = !active;
+  if (headless)
+    return;
+  if (!active)
+    gtk_window_set_focus(GTK_WINDOW(win), NULL);
+  gtk_widget_set_sensitive(button, active);
+  gtk_widget_set_sensitive(entry, active);
+  if (setup_check)
+    gtk_widget_set_sensitive(setup_check, active);
+  if (turbo_check)
+    gtk_widget_set_sensitive(turbo_check, active);
+  if (ignore_cache_check)
+    gtk_widget_set_sensitive(ignore_cache_check, active);
+  for (size_t i = 0; i < G_N_ELEMENTS(radios); i++)
+    if (radios[i])
+      gtk_widget_set_sensitive(radios[i], active);
+  if (active)
+    gtk_widget_grab_focus(entry);
 }
 
-static gboolean spawn_game_run(const char* rom, gboolean run_setup, GError** err)
-{
-    char* argv[6];
-    if (!rom)
-        return FALSE;
-    if (!strcmp(plat->launcher, "tinyhat-emulate")) {
-        argv[0] = "tinyhat-emulate";
-        argv[1] = (char*)plat->dir;
-        argv[2] = (char*)rom;
-        argv[3] = NULL;
-    } else if (!strcmp(plat->launcher, "wine")) {
-        char* dir = g_path_get_dirname(rom);
-        gboolean ok;
-        argv[0] = "wine";
-        argv[1] = (char*)rom;
-        argv[2] = NULL;
-        ok = g_spawn_async(dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
-        g_free(dir);
-        return ok;
-    } else if (!strcmp(plat->launcher, "tinyhat-dosbox")) {
-        char* found = g_find_program_in_path("tinyhat-dosbox");
-        char* setup = run_setup ? find_dos_setup(rom) : NULL;
-        gboolean ok = FALSE;
-        if (setup && strcmp(setup, rom)) {
-            char* sdir = g_path_get_dirname(setup);
-            if (found) {
-                char* sav[] = { "tinyhat-dosbox", setup, NULL };
-                g_spawn_sync(sdir, sav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);
-            } else {
-                char* sbase = g_path_get_basename(setup);
-                char* mnt = dos_mount_cmd(sdir);
-                char* ddir = dosbox_dir();
-                char* sav[] = { "dosbox-x", "-noautoexec", "-fastlaunch", "-nopromptfolder", "-defaultdir", ddir, "-set", "quit warning=false", "-c", mnt, "-c", "c:", "-c", sbase, "-c", "exit", NULL };
-                g_spawn_sync(sdir, sav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);
-                g_free(ddir);
-                g_free(mnt);
-                g_free(sbase);
-            }
-            g_free(sdir);
-        }
-        g_free(setup);
-        if (found) {
-            char* rdir = g_path_get_dirname(rom);
-            char* rav[] = { "tinyhat-dosbox", (char*)rom, turbo_on ? NULL : "-set", DOS_SLOW_CYCLES, NULL };
-            ok = g_spawn_async(rdir, rav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
-            g_free(rdir);
-            g_free(found);
-            return ok;
-        }
-        char* text = NULL;
-        gboolean mounts = ext_in(rom, " bat ") && g_file_get_contents(rom, &text, NULL, NULL) && strstr(text, "imgmount ");
-        g_free(text);
-        if (mounts) {
-            char *rdir = g_path_get_dirname(rom), *rbase = g_path_get_basename(rom), *mnt = dos_mount_cmd(rdir), *ddir = dosbox_dir();
-            char* rav[] = { "dosbox-x", "-noautoexec", "-fastlaunch", "-nopromptfolder", "-defaultdir", ddir, "-set", "quit warning=false", "-c", mnt, "-c",
-                "c:", "-c", rbase, turbo_on ? NULL : "-set", DOS_SLOW_CYCLES, NULL };
-            ok = g_spawn_async(rdir, rav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
-            g_free(ddir);
-            g_free(mnt);
-            g_free(rbase);
-            g_free(rdir);
-            return ok;
-        }
-        GPtrArray* steps = expand_bat(rom);
-        if (steps->len) {
-            BatStep* first = steps->pdata[0];
-            char* tdir = g_path_get_dirname(first->exe);
-            GPtrArray* av = g_ptr_array_new_with_free_func(g_free);
-            g_ptr_array_add(av, g_strdup("dosbox-x"));
-            g_ptr_array_add(av, g_strdup("-noautoexec"));
-            g_ptr_array_add(av, g_strdup("-fastlaunch"));
-            g_ptr_array_add(av, g_strdup("-nopromptfolder"));
-            g_ptr_array_add(av, g_strdup("-defaultdir"));
-            g_ptr_array_add(av, dosbox_dir());
-            g_ptr_array_add(av, g_strdup("-set"));
-            g_ptr_array_add(av, g_strdup("quit warning=false"));
-            if (!turbo_on) {
-                g_ptr_array_add(av, g_strdup("-set"));
-                g_ptr_array_add(av, g_strdup(DOS_SLOW_CYCLES));
-            }
-            g_ptr_array_add(av, g_strdup("-c"));
-            g_ptr_array_add(av, dos_mount_cmd(tdir));
-            g_ptr_array_add(av, g_strdup("-c"));
-            g_ptr_array_add(av, g_strdup("c:"));
-            for (guint s = 0; s < steps->len; s++) {
-                BatStep* step = steps->pdata[s];
-                char* tbase = g_path_get_basename(step->exe);
-                g_ptr_array_add(av, g_strdup("-c"));
-                g_ptr_array_add(av, step->args ? g_strdup_printf("%s %s", tbase, step->args) : g_strdup(tbase));
-                g_free(tbase);
-            }
-            g_ptr_array_add(av, g_strdup("-c"));
-            g_ptr_array_add(av, g_strdup("exit"));
-            g_ptr_array_add(av, NULL);
-            ok = g_spawn_async(tdir, (char**)av->pdata, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
-            g_ptr_array_free(av, TRUE);
-            g_free(tdir);
-        }
-        g_ptr_array_free(steps, TRUE);
+static char *find_dos_setup(const char *rom) {
+  char *dir = g_path_get_dirname(rom);
+  GDir *d = g_dir_open(dir, 0, NULL);
+  const char *n;
+  char *found = NULL;
+  size_t found_rank = 0;
+  static const char *names[] = {"setup", "setsound", "sndsetup", "sound",
+                                "config"};
+  if (!d) {
+    g_free(dir);
+    return NULL;
+  }
+  while ((n = g_dir_read_name(d))) {
+    char *p, *st, ns[64];
+    if (!ext_in(n, " exe com bat "))
+      continue;
+    st = stem(n);
+    norm(st, ns, sizeof(ns));
+    g_free(st);
+    for (size_t i = 0; i < G_N_ELEMENTS(names) && (!found || i < found_rank);
+         i++) {
+      if (strcmp(ns, names[i]))
+        continue;
+      p = g_build_filename(dir, n, NULL);
+      if (dos_file_ok(p)) {
         g_free(found);
-        return ok;
+        found = p;
+        found_rank = i;
+      } else {
+        g_free(p);
+      }
+      break;
+    }
+  }
+  g_dir_close(d);
+  g_free(dir);
+  return found;
+}
+
+typedef struct {
+  char *exe;
+  char *args;
+} BatStep;
+
+static void bat_step_free(gpointer p) {
+  BatStep *s = p;
+  g_free(s->exe);
+  g_free(s->args);
+  g_free(s);
+}
+
+static char *dos_resolve_cmd(const char *dir, const char *cmd) {
+  static const char *exts[] = {"", ".com", ".exe", ".bat"};
+  char *clean = g_strdup(cmd);
+  char *slash;
+  for (char *p = clean; *p; p++)
+    if (*p == '\\')
+      *p = '/';
+  slash = strrchr(clean, '/');
+  const char *base = slash ? slash + 1 : clean;
+  char *sub = slash ? g_strndup(clean, (gsize)(slash - clean)) : NULL;
+  char *search_dir = (sub && sub[0] && sub[1] != ':')
+                         ? g_build_filename(dir, sub, NULL)
+                         : g_strdup(dir);
+  GDir *d = g_dir_open(search_dir, 0, NULL);
+  char *found = NULL;
+  if (d) {
+    GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+    const char *n;
+    while ((n = g_dir_read_name(d)))
+      g_ptr_array_add(names, g_strdup(n));
+    g_dir_close(d);
+    for (size_t e = 0; e < G_N_ELEMENTS(exts) && !found; e++) {
+      char *target = g_strconcat(base, exts[e], NULL);
+      for (guint i = 0; i < names->len; i++) {
+        const char *fn = names->pdata[i];
+        if (!g_ascii_strcasecmp(fn, target)) {
+          char *full = g_build_filename(search_dir, fn, NULL);
+          if (g_file_test(full, G_FILE_TEST_IS_REGULAR)) {
+            found = full;
+            break;
+          }
+          g_free(full);
+        }
+      }
+      g_free(target);
+    }
+    g_ptr_array_free(names, TRUE);
+  }
+  g_free(search_dir);
+  g_free(sub);
+  g_free(clean);
+  return found;
+}
+
+static char *bat_expand_vars(const char *line, GHashTable *vars) {
+  GString *out = g_string_new(NULL);
+  for (const char *p = line; *p;) {
+    if (*p == '%' && isdigit((unsigned char)p[1])) {
+      p += 2;
+    } else if (*p == '%' && p[1] == '%') {
+      g_string_append_c(out, '%');
+      p += 2;
+    } else if (*p == '%') {
+      const char *end = strchr(p + 1, '%');
+      if (end && end > p + 1) {
+        char *key = g_ascii_strup(p + 1, (gssize)(end - (p + 1)));
+        const char *val = g_hash_table_lookup(vars, key);
+        if (val)
+          g_string_append(out, val);
+        g_free(key);
+        p = end + 1;
+        continue;
+      }
+      g_string_append_c(out, *p++);
     } else {
-        argv[0] = (char*)plat->launcher;
-        argv[1] = (char*)rom;
-        argv[2] = NULL;
+      g_string_append_c(out, *p++);
     }
-    return g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, err);
+  }
+  return g_string_free(out, FALSE);
 }
 
-static gboolean spawn_game(const char* rom, gboolean run_setup, GError** err)
-{
-    return spawn_game_run(rom, run_setup, err);
+static void expand_bat_rec(const char *bat_path, GPtrArray *steps,
+                           GHashTable *vars, GHashTable *visited, int depth) {
+  char *data = NULL;
+  char *dir;
+  char **lines;
+  if (depth > 8 || g_hash_table_contains(visited, bat_path))
+    return;
+  g_hash_table_add(visited, g_strdup(bat_path));
+  if (!g_file_get_contents(bat_path, &data, NULL, NULL))
+    return;
+  dir = g_path_get_dirname(bat_path);
+  lines = g_strsplit(data, "\n", -1);
+  for (int i = 0; lines[i]; i++) {
+    char *raw = g_strstrip(lines[i]);
+    while (*raw == '@')
+      raw++;
+    while (isspace((unsigned char)*raw))
+      raw++;
+    if (!*raw || *raw == ':' ||
+        (!g_ascii_strncasecmp(raw, "rem", 3) &&
+         (!raw[3] || isspace((unsigned char)raw[3]))))
+      continue;
+    char *line = g_strstrip(bat_expand_vars(raw, vars));
+    if (!*line) {
+      g_free(line);
+      continue;
+    }
+    char *sp = line;
+    while (*sp && !isspace((unsigned char)*sp) && *sp != '=')
+      sp++;
+    char *kw = g_ascii_strdown(line, (gssize)(sp - line));
+    char *rest = sp;
+    while (isspace((unsigned char)*rest))
+      rest++;
+    if (!strcmp(kw, "echo") || !strcmp(kw, "cls") || !strcmp(kw, "pause") ||
+        !strcmp(kw, "verify") || !strcmp(kw, "break") ||
+        !strcmp(kw, "prompt") || !strcmp(kw, "path") || !strcmp(kw, "goto")) {
+      g_free(kw);
+      g_free(line);
+      continue;
+    }
+    if (!strcmp(kw, "set")) {
+      char *eq = strchr(rest, '=');
+      if (eq && eq > rest) {
+        char *k = g_ascii_strup(rest, (gssize)(eq - rest));
+        g_hash_table_replace(vars, g_strstrip(k), g_strdup(eq + 1));
+      }
+      g_free(kw);
+      g_free(line);
+      continue;
+    }
+    if (!strcmp(kw, "cd") || !strcmp(kw, "chdir")) {
+      if (*rest && strcmp(rest, ".") && strcmp(rest, "\\")) {
+        char *sub = g_strdup(rest);
+        for (char *p = sub; *p; p++)
+          if (*p == '\\')
+            *p = '/';
+        char *next_dir = g_build_filename(dir, sub, NULL);
+        if (g_file_test(next_dir, G_FILE_TEST_IS_DIR)) {
+          g_free(dir);
+          dir = next_dir;
+        } else {
+          g_free(next_dir);
+        }
+        g_free(sub);
+      }
+      g_free(kw);
+      g_free(line);
+      continue;
+    }
+    char *cmd_line =
+        (!strcmp(kw, "call") || !strcmp(kw, "lh") || !strcmp(kw, "loadhigh"))
+            ? rest
+            : line;
+    g_free(kw);
+    if (!*cmd_line) {
+      g_free(line);
+      continue;
+    }
+    char *end_tok = cmd_line;
+    while (*end_tok && !isspace((unsigned char)*end_tok))
+      end_tok++;
+    char *cmd = g_strndup(cmd_line, (gsize)(end_tok - cmd_line));
+    char *args = g_strstrip(g_strdup(end_tok));
+    char *resolved = dos_resolve_cmd(dir, cmd);
+    if (resolved) {
+      if (ext_in(resolved, " bat ")) {
+        expand_bat_rec(resolved, steps, vars, visited, depth + 1);
+        g_free(resolved);
+        g_free(args);
+      } else {
+        BatStep *s = g_new0(BatStep, 1);
+        s->exe = resolved;
+        s->args = *args ? args : NULL;
+        if (!s->args)
+          g_free(args);
+        g_ptr_array_add(steps, s);
+      }
+    } else {
+      g_free(args);
+    }
+    g_free(cmd);
+    g_free(line);
+  }
+  g_strfreev(lines);
+  g_free(dir);
+  g_free(data);
 }
 
-static void notify(const char* summary, const char* body)
-{
-    GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-    GVariant* r;
-    if (!bus)
-        return;
-    r = g_dbus_connection_call_sync(bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
-        "org.freedesktop.Notifications", "Notify",
-        g_variant_new("(susss^as@a{sv}i)", "Homebrew Search", 0, "", summary, body, (const char* const[]) { NULL },
-            g_variant_new_array(G_VARIANT_TYPE("{sv}"), NULL, 0), 8000),
-        NULL, G_DBUS_CALL_FLAGS_NONE, 1000, NULL, NULL);
-    if (r)
-        g_variant_unref(r);
-    g_object_unref(bus);
+static GPtrArray *expand_bat(const char *target) {
+  GPtrArray *steps = g_ptr_array_new_with_free_func(bat_step_free);
+  if (ext_in(target, " bat ")) {
+    GHashTable *vars =
+        g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    GHashTable *visited =
+        g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    expand_bat_rec(target, steps, vars, visited, 0);
+    g_hash_table_destroy(visited);
+    g_hash_table_destroy(vars);
+  }
+  if (!steps->len && !ext_in(target, " bat ")) {
+    BatStep *s = g_new0(BatStep, 1);
+    s->exe = g_strdup(target);
+    g_ptr_array_add(steps, s);
+  }
+  return steps;
 }
 
-static void launch_free(Launch* l)
-{
-    if (!l)
-        return;
-    g_free(l->rom);
-    g_free(l->query);
-    if (l->search_results)
-        g_ptr_array_free(l->search_results, TRUE);
-    g_free(l);
+static void close_window(GtkWindow *w) {
+  gtk_window_set_focus(w, NULL);
+  gtk_window_destroy(w);
 }
 
-static gboolean launch_idle(gpointer data)
-{
-    Launch* l = data;
-    GError* err = NULL;
-    if (!l || !l->rom) {
-        launch_free(l);
-        set_controls(TRUE);
-        return G_SOURCE_REMOVE;
+static char *dosbox_dir(void) {
+  char *d = g_build_filename(g_get_user_cache_dir(), "dosbox-x_drive", NULL);
+  g_mkdir_with_parents(d, 0755);
+  return d;
+}
+
+static char *dos_mount_cmd(const char *dir) {
+  return strchr(dir, ' ') ? g_strdup_printf("mount c \"%s\"", dir)
+                          : g_strdup_printf("mount c %s", dir);
+}
+
+static gboolean spawn_game_run(const char *rom, gboolean run_setup,
+                               GError **err) {
+  char *argv[6];
+  if (!rom)
+    return FALSE;
+  if (!strcmp(plat->launcher, "tinyhat-emulate")) {
+    argv[0] = "tinyhat-emulate";
+    argv[1] = (char *)plat->dir;
+    argv[2] = (char *)rom;
+    argv[3] = NULL;
+  } else if (!strcmp(plat->launcher, "wine")) {
+    char *dir = g_path_get_dirname(rom);
+    gboolean ok;
+    argv[0] = "wine";
+    argv[1] = (char *)rom;
+    argv[2] = NULL;
+    ok = g_spawn_async(dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
+                       err);
+    g_free(dir);
+    return ok;
+  } else if (!strcmp(plat->launcher, "tinyhat-dosbox")) {
+    char *found = g_find_program_in_path("tinyhat-dosbox");
+    char *setup = run_setup ? find_dos_setup(rom) : NULL;
+    gboolean ok = FALSE;
+    if (setup && strcmp(setup, rom)) {
+      char *sdir = g_path_get_dirname(setup);
+      if (found) {
+        char *sav[] = {"tinyhat-dosbox", setup, NULL};
+        g_spawn_sync(sdir, sav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
+                     NULL, NULL, NULL);
+      } else {
+        char *sbase = g_path_get_basename(setup);
+        char *mnt = dos_mount_cmd(sdir);
+        char *ddir = dosbox_dir();
+        char *sav[] = {
+            "dosbox-x",    "-noautoexec", "-fastlaunch", "-nopromptfolder",
+            "-defaultdir", ddir,          "-set",        "quit warning=false",
+            "-c",          mnt,           "-c",          "c:",
+            "-c",          sbase,         "-c",          "exit",
+            NULL};
+        g_spawn_sync(sdir, sav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
+                     NULL, NULL, NULL);
+        g_free(ddir);
+        g_free(mnt);
+        g_free(sbase);
+      }
+      g_free(sdir);
     }
-    if (spawn_game(l->rom, l->run_setup, &err)) {
-        char* b = g_path_get_basename(l->rom);
-        char* summary = g_strdup_printf("Starting %s", b);
-        char* body = g_strdup_printf("%s game", plat->name);
-        if (l->query)
-            index_add(l->query, l->rom, plat);
-        if (l->query && l->search_results && l->search_results->len)
-            search_cache_save(l->query, l->search_results);
-        notify(summary, body);
-        g_free(summary);
-        g_free(body);
-        g_free(b);
-        launch_free(l);
-        close_window(GTK_WINDOW(win));
-        return G_SOURCE_REMOVE;
+    g_free(setup);
+    if (found) {
+      char *rdir = g_path_get_dirname(rom);
+      char *rav[] = {"tinyhat-dosbox", (char *)rom, turbo_on ? NULL : "-set",
+                     DOS_SLOW_CYCLES, NULL};
+      ok = g_spawn_async(rdir, rav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
+                         err);
+      g_free(rdir);
+      g_free(found);
+      return ok;
     }
-    {
-        char* m = g_strdup_printf("Could not start the emulator: %s", err->message);
-        gtk_label_set_text(GTK_LABEL(statuslbl), m);
-        g_free(m);
-        g_error_free(err);
+    char *text = NULL;
+    gboolean mounts = ext_in(rom, " bat ") &&
+                      g_file_get_contents(rom, &text, NULL, NULL) &&
+                      strstr(text, "imgmount ");
+    g_free(text);
+    if (mounts) {
+      char *rdir = g_path_get_dirname(rom), *rbase = g_path_get_basename(rom),
+           *mnt = dos_mount_cmd(rdir), *ddir = dosbox_dir();
+      char *rav[] = {"dosbox-x",
+                     "-noautoexec",
+                     "-fastlaunch",
+                     "-nopromptfolder",
+                     "-defaultdir",
+                     ddir,
+                     "-set",
+                     "quit warning=false",
+                     "-c",
+                     mnt,
+                     "-c",
+                     "c:",
+                     "-c",
+                     rbase,
+                     turbo_on ? NULL : "-set",
+                     DOS_SLOW_CYCLES,
+                     NULL};
+      ok = g_spawn_async(rdir, rav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
+                         err);
+      g_free(ddir);
+      g_free(mnt);
+      g_free(rbase);
+      g_free(rdir);
+      return ok;
     }
+    GPtrArray *steps = expand_bat(rom);
+    if (steps->len) {
+      BatStep *first = steps->pdata[0];
+      char *tdir = g_path_get_dirname(first->exe);
+      GPtrArray *av = g_ptr_array_new_with_free_func(g_free);
+      g_ptr_array_add(av, g_strdup("dosbox-x"));
+      g_ptr_array_add(av, g_strdup("-noautoexec"));
+      g_ptr_array_add(av, g_strdup("-fastlaunch"));
+      g_ptr_array_add(av, g_strdup("-nopromptfolder"));
+      g_ptr_array_add(av, g_strdup("-defaultdir"));
+      g_ptr_array_add(av, dosbox_dir());
+      g_ptr_array_add(av, g_strdup("-set"));
+      g_ptr_array_add(av, g_strdup("quit warning=false"));
+      if (!turbo_on) {
+        g_ptr_array_add(av, g_strdup("-set"));
+        g_ptr_array_add(av, g_strdup(DOS_SLOW_CYCLES));
+      }
+      g_ptr_array_add(av, g_strdup("-c"));
+      g_ptr_array_add(av, dos_mount_cmd(tdir));
+      g_ptr_array_add(av, g_strdup("-c"));
+      g_ptr_array_add(av, g_strdup("c:"));
+      for (guint s = 0; s < steps->len; s++) {
+        BatStep *step = steps->pdata[s];
+        char *tbase = g_path_get_basename(step->exe);
+        g_ptr_array_add(av, g_strdup("-c"));
+        g_ptr_array_add(av, step->args
+                                ? g_strdup_printf("%s %s", tbase, step->args)
+                                : g_strdup(tbase));
+        g_free(tbase);
+      }
+      g_ptr_array_add(av, g_strdup("-c"));
+      g_ptr_array_add(av, g_strdup("exit"));
+      g_ptr_array_add(av, NULL);
+      ok = g_spawn_async(tdir, (char **)av->pdata, NULL, G_SPAWN_SEARCH_PATH,
+                         NULL, NULL, NULL, err);
+      g_ptr_array_free(av, TRUE);
+      g_free(tdir);
+    }
+    g_ptr_array_free(steps, TRUE);
+    g_free(found);
+    return ok;
+  } else {
+    argv[0] = (char *)plat->launcher;
+    argv[1] = (char *)rom;
+    argv[2] = NULL;
+  }
+  return g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
+                       err);
+}
+
+static gboolean spawn_game(const char *rom, gboolean run_setup, GError **err) {
+  return spawn_game_run(rom, run_setup, err);
+}
+
+static void notify(const char *summary, const char *body) {
+  GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+  GVariant *r;
+  if (!bus)
+    return;
+  r = g_dbus_connection_call_sync(
+      bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+      "org.freedesktop.Notifications", "Notify",
+      g_variant_new("(susss^as@a{sv}i)", "Homebrew Search", 0, "", summary,
+                    body, (const char *const[]){NULL},
+                    g_variant_new_array(G_VARIANT_TYPE("{sv}"), NULL, 0), 8000),
+      NULL, G_DBUS_CALL_FLAGS_NONE, 1000, NULL, NULL);
+  if (r)
+    g_variant_unref(r);
+  g_object_unref(bus);
+}
+
+static void launch_free(Launch *l) {
+  if (!l)
+    return;
+  g_free(l->rom);
+  g_free(l->query);
+  if (l->search_results)
+    g_ptr_array_free(l->search_results, TRUE);
+  g_free(l);
+}
+
+static gboolean launch_idle(gpointer data) {
+  Launch *l = data;
+  GError *err = NULL;
+  if (!l || !l->rom) {
     launch_free(l);
     set_controls(TRUE);
     return G_SOURCE_REMOVE;
+  }
+  if (spawn_game(l->rom, l->run_setup, &err)) {
+    char *b = g_path_get_basename(l->rom);
+    char *summary = g_strdup_printf("Starting %s", b);
+    char *body = g_strdup_printf("%s game", plat->name);
+    if (l->query)
+      index_add(l->query, l->rom, plat);
+    if (l->query && l->search_results && l->search_results->len)
+      search_cache_save(l->query, l->search_results);
+    notify(summary, body);
+    g_free(summary);
+    g_free(body);
+    g_free(b);
+    launch_free(l);
+    close_window(GTK_WINDOW(win));
+    return G_SOURCE_REMOVE;
+  }
+  {
+    char *m = g_strdup_printf("Could not start the emulator: %s", err->message);
+    gtk_label_set_text(GTK_LABEL(statuslbl), m);
+    g_free(m);
+    g_error_free(err);
+  }
+  launch_free(l);
+  set_controls(TRUE);
+  return G_SOURCE_REMOVE;
 }
 
-static void finish(char* rom, const char* query, gboolean run_setup, GPtrArray* search_results)
-{
-    Launch* l = g_new0(Launch, 1);
-    l->rom = rom;
-    l->query = g_strdup(query);
-    l->run_setup = run_setup;
-    l->search_results = search_results;
-    if (headless) {
-        GError* err = NULL;
-        play_ok = rom && spawn_game(rom, run_setup, &err);
-        if (rom && !play_ok) {
-            fprintf(stderr, "tinyhat-play: could not start the emulator: %s\n", err->message);
-            g_error_free(err);
-        } else if (play_ok) {
-            if (query)
-                index_add(query, rom, plat);
-            if (query && search_results && search_results->len)
-                search_cache_save(query, search_results);
-        }
-        launch_free(l);
-    } else {
-        g_idle_add(launch_idle, l);
+static void finish(char *rom, const char *query, gboolean run_setup,
+                   GPtrArray *search_results) {
+  Launch *l = g_new0(Launch, 1);
+  l->rom = rom;
+  l->query = g_strdup(query);
+  l->run_setup = run_setup;
+  l->search_results = search_results;
+  if (headless) {
+    GError *err = NULL;
+    play_ok = rom && spawn_game(rom, run_setup, &err);
+    if (rom && !play_ok) {
+      fprintf(stderr, "tinyhat-play: could not start the emulator: %s\n",
+              err->message);
+      g_error_free(err);
+    } else if (play_ok) {
+      if (query)
+        index_add(query, rom, plat);
+      if (query && search_results && search_results->len)
+        search_cache_save(query, search_results);
     }
+    launch_free(l);
+  } else {
+    g_idle_add(launch_idle, l);
+  }
 }
 
 typedef struct {
-    GString* buf;
-    FILE* fp;
-    size_t got, max;
+  GString *buf;
+  FILE *fp;
+  size_t got, max;
 } Sink;
 
-static size_t sink_write(char* ptr, size_t size, size_t nmemb, void* ud)
-{
-    Sink* s = ud;
-    size_t n = size * nmemb;
-    if (s->got + n > s->max)
-        return 0;
-    s->got += n;
-    if (s->buf)
-        g_string_append_len(s->buf, ptr, (gssize)n);
-    else if (fwrite(ptr, 1, n, s->fp) != n)
-        return 0;
-    return n;
-}
-
-static void share_lock_cb(CURL* c, curl_lock_data data, curl_lock_access access, void* ud)
-{
-    (void)c;
-    (void)access;
-    (void)ud;
-    g_mutex_lock(&share_lock[data]);
-}
-
-static void share_unlock_cb(CURL* c, curl_lock_data data, void* ud)
-{
-    (void)c;
-    (void)ud;
-    g_mutex_unlock(&share_lock[data]);
-}
-
-static void sink_reset(Sink* s)
-{
-    s->got = 0;
-    if (s->buf) {
-        g_string_truncate(s->buf, 0);
-    } else if (s->fp) {
-        fflush(s->fp);
-        rewind(s->fp);
-        if (ftruncate(fileno(s->fp), 0) != 0)
-            s->got = s->max;
-    }
-}
-
-static CURL* new_handle(void)
-{
-    CURL* c = curl_easy_init();
-    if (!c)
-        return NULL;
-    curl_easy_setopt(c, CURLOPT_USERAGENT, UA);
-    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(c, CURLOPT_MAXREDIRS, 8L);
-    curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 15L);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 120L);
-    curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 512L);
-    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 20L);
-    curl_easy_setopt(c, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
-    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, sink_write);
-    curl_easy_setopt(c, CURLOPT_COOKIEFILE, "");
-    if (share)
-        curl_easy_setopt(c, CURLOPT_SHARE, share);
-    return c;
-}
-
-static int fetch_with(CURL* c, const char* url, const char* post, struct curl_slist* hdr, Sink* s,
-    char** effective)
-{
-    long code = 0;
-    CURLcode rc;
-    char *eff = NULL, *host = url_site(url);
-    struct curl_slist *all = NULL, *it;
-    if (host && host_limited && g_hash_table_contains(host_limited, host)) {
-        g_free(host);
-        return 0;
-    }
-    if (host && host_last) {
-        gint64* last = g_hash_table_lookup(host_last, host);
-        gint64 gap = host_is(host, "duckduckgo.com") ? 4000000 : 500000;
-        gint64 wait = last ? *last + gap - g_get_monotonic_time() : 0;
-        if (wait > 0)
-            g_usleep((gulong)wait);
-    }
-    for (it = hdr; it; it = it->next)
-        all = curl_slist_append(all, it->data);
-    all = curl_slist_append(all, "Pragma:");
-    all = curl_slist_append(all, "Expect:");
-    curl_easy_setopt(c, CURLOPT_URL, url);
-    curl_easy_setopt(c, CURLOPT_WRITEDATA, s);
-    curl_easy_setopt(c, CURLOPT_HTTPHEADER, all);
-    if (post)
-        curl_easy_setopt(c, CURLOPT_POSTFIELDS, post);
-    else
-        curl_easy_setopt(c, CURLOPT_HTTPGET, 1L);
-    rc = curl_easy_perform(c);
-    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-    if (code == 429) {
-        g_usleep(1500000);
-        sink_reset(s);
-        if (s->got == 0) {
-            rc = curl_easy_perform(c);
-            curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-        }
-    }
-    curl_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &eff);
-    if (host && host_last) {
-        gint64* now = g_new(gint64, 1);
-        *now = g_get_monotonic_time();
-        g_hash_table_replace(host_last, g_strdup(host), now);
-        if (code == 429 || code == 503)
-            g_hash_table_add(host_limited, g_strdup(host));
-    }
-    g_free(host);
-    if (effective)
-        *effective = g_strdup(eff ? eff : url);
-    curl_slist_free_all(all);
-    return rc == CURLE_OK && code >= 200 && code < 300;
-}
-
-static int fetch(const char* url, const char* post, Sink* s, char** effective)
-{
-    CURL* c = new_handle();
-    int ok;
-    if (!c)
-        return 0;
-    ok = fetch_with(c, url, post, NULL, s, effective);
-    curl_easy_cleanup(c);
-    return ok;
-}
-
-static curl_off_t remote_size(const char* url)
-{
-    CURL* c = new_handle();
-    curl_off_t len = -1;
-    CURLcode rc;
-    if (!c)
-        return -1;
-    curl_easy_setopt(c, CURLOPT_URL, url);
-    curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
-    rc = curl_easy_perform(c);
-    if (rc == CURLE_OK)
-        curl_easy_getinfo(c, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &len);
-    curl_easy_cleanup(c);
-    return len;
-}
-
-static int fetch_limited(const char* url, Sink* s, curl_off_t max)
-{
-    CURL* c = new_handle();
-    int ok;
-    if (!c)
-        return 0;
-    curl_easy_setopt(c, CURLOPT_MAXFILESIZE_LARGE, max);
-    ok = fetch_with(c, url, NULL, NULL, s, NULL);
-    curl_easy_cleanup(c);
-    return ok;
-}
-
-static GString* fetch_page(const char* url, const char* post, char** effective)
-{
-    Sink s = { g_string_new(NULL), NULL, 0, MAX_PAGE };
-    if (fetch(url, post, &s, effective))
-        return s.buf;
-    g_string_free(s.buf, TRUE);
-    if (effective) {
-        g_free(*effective);
-        *effective = NULL;
-    }
-    return NULL;
-}
-
-static char* html_unescape(const char* s)
-{
-    GString* o = g_string_new(NULL);
-    while (*s) {
-        if (!strncmp(s, "&amp;", 5)) {
-            g_string_append_c(o, '&');
-            s += 5;
-        } else if (!strncmp(s, "&#x2F;", 6) || !strncmp(s, "&#47;", 5)) {
-            g_string_append_c(o, '/');
-            s += s[2] == 'x' ? 6 : 5;
-        } else if (!strncmp(s, "&quot;", 6)) {
-            g_string_append_c(o, '"');
-            s += 6;
-        } else {
-            g_string_append_c(o, *s++);
-        }
-    }
-    return g_string_free(o, FALSE);
-}
-
-static char* resolve(const char* base, const char* href)
-{
-    GUri *b, *r;
-    char* out;
-    if (!href[0] || href[0] == '#' || !g_ascii_strncasecmp(href, "javascript:", 11) || !g_ascii_strncasecmp(href, "mailto:", 7))
-        return NULL;
-    b = g_uri_parse(base, G_URI_FLAGS_ENCODED, NULL);
-    if (!b)
-        return NULL;
-    r = g_uri_parse_relative(b, href, G_URI_FLAGS_ENCODED, NULL);
-    g_uri_unref(b);
-    if (!r)
-        return NULL;
-    if (g_strcmp0(g_uri_get_scheme(r), "http") && g_strcmp0(g_uri_get_scheme(r), "https")) {
-        g_uri_unref(r);
-        return NULL;
-    }
-    out = g_uri_to_string(r);
-    g_uri_unref(r);
-    return out;
-}
-
-static char* url_host(const char* url)
-{
-    GUri* u = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
-    char* h = NULL;
-    if (u) {
-        h = g_ascii_strdown(g_uri_get_host(u) ? g_uri_get_host(u) : "", -1);
-        g_uri_unref(u);
-    }
-    return h;
-}
-
-static int host_is(const char* host, const char* domain)
-{
-    size_t hl = strlen(host), dl = strlen(domain);
-    return hl >= dl && !strcmp(host + hl - dl, domain) && (hl == dl || host[hl - dl - 1] == '.');
-}
-
-static int skip_host(const char* url)
-{
-    char* h = url_host(url);
-    int skip = !h || !h[0] || host_is(h, "duckduckgo.com");
-    g_free(h);
-    return skip;
-}
-
-static char* url_filename(const char* url)
-{
-    GUri* u = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
-    char* name = NULL;
-    if (u) {
-        char* path = g_uri_unescape_string(g_uri_get_path(u), NULL);
-        if (path) {
-            name = g_path_get_basename(path);
-            g_free(path);
-        }
-        g_uri_unref(u);
-    }
-    return name;
-}
-
-static char* github_raw(const char* url)
-{
-    char *h = url_host(url), *out = NULL;
-    const char* blob;
-    if (h && !strcmp(h, "github.com") && (blob = strstr(url, "/blob/"))) {
-        out = g_strdup_printf("%.*s/raw/%s", (int)(blob - url), url, blob + 6);
-    }
-    g_free(h);
-    return out ? out : g_strdup(url);
-}
-
-static char* json_string(const char** pp)
-{
-    GString* o = g_string_new(NULL);
-    const char* p = *pp + 1;
-    while (*p && *p != '"') {
-        if (*p == '\\' && p[1]) {
-            p++;
-            switch (*p) {
-            case 'n':
-                g_string_append_c(o, '\n');
-                break;
-            case 't':
-                g_string_append_c(o, '\t');
-                break;
-            case 'u':
-                g_string_append_c(o, '?');
-                for (int i = 0; i < 4 && isxdigit((unsigned char)p[1]); i++)
-                    p++;
-                break;
-            default:
-                g_string_append_c(o, *p);
-            }
-            p++;
-        } else {
-            g_string_append_c(o, *p++);
-        }
-    }
-    *pp = *p ? p + 1 : p;
-    return g_string_free(o, FALSE);
-}
-
-static char* json_top_string(const char* js, const char* key)
-{
-    int depth = 0;
-    const char* p = js;
-    while (*p) {
-        if (*p == '{' || *p == '[') {
-            depth++;
-            p++;
-        } else if (*p == '}' || *p == ']') {
-            depth--;
-            p++;
-        } else if (*p == '"') {
-            char* str = json_string(&p);
-            const char* q = p;
-            while (isspace((unsigned char)*q))
-                q++;
-            if (*q == ':' && depth == 1 && !strcmp(str, key)) {
-                q++;
-                while (isspace((unsigned char)*q))
-                    q++;
-                g_free(str);
-                return *q == '"' ? json_string(&q) : NULL;
-            }
-            g_free(str);
-        } else {
-            p++;
-        }
-    }
-    return NULL;
-}
-
-static char* itch_game_url(const char* url)
-{
-    GUri* u = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
-    char *h = url_host(url), *out = NULL;
-    if (u && h && host_is(h, "itch.io") && strcmp(h, "itch.io") && strcmp(h, "www.itch.io")) {
-        const char* p = g_uri_get_path(u);
-        size_t n = p && p[0] == '/' ? strcspn(p + 1, "/") : 0;
-        if (n)
-            out = g_strdup_printf("https://%s/%.*s", h, (int)n, p + 1);
-    }
-    if (u)
-        g_uri_unref(u);
-    g_free(h);
-    return out;
-}
-
-static char* itch_csrf(const char* html)
-{
-    GMatchInfo *mi, *vi;
-    char* tok = NULL;
-    GRegex* re = g_regex_new("<(?:meta|input)\\s[^>]*\\bname=\"csrf_token\"[^>]*>", 0, 0, NULL);
-    GRegex* vre = g_regex_new("\\b(?:value|content)=\"([^\"]+)\"", 0, 0, NULL);
-    if (g_regex_match(re, html, 0, &mi)) {
-        char* tag = g_match_info_fetch(mi, 0);
-        if (g_regex_match(vre, tag, 0, &vi))
-            tok = g_match_info_fetch(vi, 1);
-        g_match_info_free(vi);
-        g_free(tag);
-    }
-    g_match_info_free(mi);
-    g_regex_unref(vre);
-    g_regex_unref(re);
-    return tok;
-}
-
-static char* itch_post(CURL* c, const char* url, const char* html, const char* referer)
-{
-    char *tok = itch_csrf(html), *esc, *post, *ref, *out = NULL;
-    struct curl_slist* hdr;
-    Sink s = { g_string_new(NULL), NULL, 0, MAX_PAGE };
-    if (!tok) {
-        g_string_free(s.buf, TRUE);
-        return NULL;
-    }
-    esc = g_uri_escape_string(tok, NULL, FALSE);
-    post = g_strdup_printf("csrf_token=%s", esc);
-    ref = g_strdup_printf("Referer: %s", referer);
-    hdr = curl_slist_append(NULL, "X-Requested-With: XMLHttpRequest");
-    hdr = curl_slist_append(hdr, ref);
-    if (fetch_with(c, url, post, hdr, &s, NULL))
-        out = json_top_string(s.buf->str, "url");
-    curl_slist_free_all(hdr);
-    g_string_free(s.buf, TRUE);
-    g_free(ref);
-    g_free(post);
-    g_free(esc);
-    g_free(tok);
-    return out;
-}
-
-static char* upload_ext(const char* title)
-{
-    char** parts = g_regex_split_simple("[\\s\\[\\](),]+", title, 0, 0);
-    char* ext = NULL;
-    for (int i = 0; parts[i] && !ext; i++)
-        if (ext_in(parts[i], plat->exts) || archive_name(parts[i]))
-            ext = g_ascii_strdown(strrchr(parts[i], '.') + 1, -1);
-    g_strfreev(parts);
-    return ext;
-}
-
-static void itch_uploads(GPtrArray* cands, const char* html, const char* page, int base)
-{
-    const char* slug = strrchr(page, '/') + 1;
-    GMatchInfo* mi;
-    GRegex* re = g_regex_new("data-upload_id=\"(\\d+)\"(?:(?!data-upload_id=).)*?<strong[^>]*\\btitle=\"([^\"]+)\"",
-        G_REGEX_DOTALL, 0, NULL);
-    int i = 0;
-    g_regex_match(re, html, 0, &mi);
-    while (g_match_info_matches(mi)) {
-        char *id = g_match_info_fetch(mi, 1), *raw = g_match_info_fetch(mi, 2);
-        char *title = html_unescape(raw), *ext = upload_ext(title), *lower = g_ascii_strdown(title, -1);
-        if (!ext && g_regex_match_simple(plat->keywords, lower, 0, 0))
-            ext = g_strndup(plat->exts + 1, strcspn(plat->exts + 1, " "));
-        if (ext) {
-            Candidate* c = g_new0(Candidate, 1);
-            c->url = g_strdup_printf("%s/file/%s?source=view_game&as_props=1", page, id);
-            c->page = g_strdup(page);
-            c->name = g_strdup_printf("%s.%s", slug, ext);
-            c->direct = ext_in(c->name, plat->exts);
-            c->score = base + (c->direct ? 25 : -25) - i;
-            if (strstr(lower, "source"))
-                c->score -= 300;
-            if (g_regex_match_simple("\\b(old|beta|demo)\\b", lower, 0, 0))
-                c->score -= 20;
-            g_ptr_array_add(cands, c);
-        }
-        i++;
-        g_free(lower);
-        g_free(ext);
-        g_free(title);
-        g_free(raw);
-        g_free(id);
-        g_match_info_next(mi, NULL);
-    }
-    g_match_info_free(mi);
-    g_regex_unref(re);
-}
-
-static void itch_discover(GPtrArray* cands, GHashTable* seen, const char* query, const char* url)
-{
-    char *page = itch_game_url(url), *dl;
-    Sink s;
-    CURL* c;
-    int base;
-    if (!page || g_hash_table_contains(seen, page)) {
-        g_free(page);
-        return;
-    }
-    g_hash_table_add(seen, g_strdup(page));
-    base = match_score(query, strrchr(page, '/') + 1);
-    if (base <= 0 || !(c = new_handle())) {
-        g_free(page);
-        return;
-    }
-    status("Looking at %s", page);
-    s = (Sink) { g_string_new(NULL), NULL, 0, MAX_PAGE };
-    if (fetch_with(c, page, NULL, NULL, &s, NULL)) {
-        if (strstr(s.buf->str, "data-upload_id=")) {
-            itch_uploads(cands, s.buf->str, page, base);
-        } else {
-            char* endpoint = g_strdup_printf("%s/download_url", page);
-            dl = itch_post(c, endpoint, s.buf->str, page);
-            g_free(endpoint);
-            if (dl) {
-                Sink d = { g_string_new(NULL), NULL, 0, MAX_PAGE };
-                if (fetch_with(c, dl, NULL, NULL, &d, NULL))
-                    itch_uploads(cands, d.buf->str, page, base);
-                g_string_free(d.buf, TRUE);
-                g_free(dl);
-            }
-        }
-    }
-    g_string_free(s.buf, TRUE);
-    curl_easy_cleanup(c);
-    g_free(page);
-}
-
-static char* itch_resolve(Candidate* cand)
-{
-    CURL* c = new_handle();
-    Sink s = { g_string_new(NULL), NULL, 0, MAX_PAGE };
-    char* url = NULL;
-    if (c && fetch_with(c, cand->page, NULL, NULL, &s, NULL))
-        url = itch_post(c, cand->url, s.buf->str, cand->page);
-    g_string_free(s.buf, TRUE);
-    if (c)
-        curl_easy_cleanup(c);
-    return url;
-}
-
-static void consider(GPtrArray* cands, GHashTable* seen, const char* query, const char* url, int page_score)
-{
-    char *name, *raw;
-    int direct, score;
-    Candidate* c;
-    if (skip_host(url))
-        return;
-    name = url_filename(url);
-    if (!name)
-        return;
-    direct = ext_in(name, plat->exts);
-    if (!direct && !archive_name(name)) {
-        g_free(name);
-        return;
-    }
-    score = match_score(query, name);
-    if (score <= 0 && page_score > 0 && (!strcmp(plat->dir, "dos") || is_windows(plat)))
-        score = page_score / 2;
-    g_free(name);
-    if (score <= 0)
-        return;
-    if (g_hash_table_contains(seen, url))
-        return;
-    g_hash_table_add(seen, g_strdup(url));
-    raw = github_raw(url);
-    c = g_new0(Candidate, 1);
-    c->url = raw;
-    c->score = score + (direct ? 50 : 0);
-    c->direct = direct;
-    g_ptr_array_add(cands, c);
-}
-
-static int is_download_hop(const char* base, const char* url, const char* query)
-{
-    char *bh = url_host(base), *uh = url_host(url), *lower;
-    int same = bh && uh && !strcmp(bh, uh);
-    g_free(bh);
-    g_free(uh);
-    if (!same)
-        return 0;
-    lower = g_ascii_strdown(url, -1);
-    int ok = strstr(lower, "download") || strstr(lower, "/files") || strstr(lower, "/get/") || match_score(query, url) > 0;
-    g_free(lower);
-    return ok;
-}
-
-static GPtrArray* extract_links(const char* html, const char* base)
-{
-    GPtrArray* links = g_ptr_array_new_with_free_func(g_free);
-    GRegex* re = g_regex_new("href\\s*=\\s*[\"']([^\"'<>]+)[\"']", G_REGEX_CASELESS, 0, NULL);
-    GMatchInfo* mi;
-    g_regex_match(re, html, 0, &mi);
-    while (g_match_info_matches(mi)) {
-        char* href = g_match_info_fetch(mi, 1);
-        char* un = html_unescape(href);
-        char* abs = resolve(base, un);
-        if (abs)
-            g_ptr_array_add(links, abs);
-        g_free(un);
-        g_free(href);
-        g_match_info_next(mi, NULL);
-    }
-    g_match_info_free(mi);
-    g_regex_unref(re);
-    return links;
-}
-
-static char* ddg_target(const char* href)
-{
-    const char* u = strstr(href, "uddg=");
-    if (u) {
-        const char* end = strchr(u + 5, '&');
-        char* enc = end ? g_strndup(u + 5, (gsize)(end - u - 5)) : g_strdup(u + 5);
-        char* dec = g_uri_unescape_string(enc, NULL);
-        g_free(enc);
-        return dec;
-    }
-    if (!strncmp(href, "//", 2))
-        return g_strconcat("https:", href, NULL);
-    return g_strdup(href);
-}
-
-static char* ddg_block_path(void)
-{
-    char* c = cache_dir();
-    char* path = g_build_filename(c, "duckduckgo-limited", NULL);
-    g_free(c);
-    return path;
-}
-
-static gboolean ddg_recently_blocked(void)
-{
-    char* path = ddg_block_path();
-    GStatBuf st;
-    gboolean recent = g_stat(path, &st) == 0 && time(NULL) - st.st_mtime < 3600;
-    g_free(path);
-    return recent;
-}
-
-static void ddg_mark_blocked(void)
-{
-    char *c = cache_dir(), *path = ddg_block_path();
-    ddg_blocked = TRUE;
-    if (g_mkdir_with_parents(c, 0755) == 0)
-        g_file_set_contents(path, "", 0, NULL);
-    g_free(path);
-    g_free(c);
-}
-
-static void ddg_collect(GString* page, GPtrArray* results, const char* pattern)
-{
-    if (!page)
-        return;
-    if (strstr(page->str, "anomaly")) {
-        ddg_mark_blocked();
-        return;
-    }
-    GRegex* re = g_regex_new(pattern, 0, 0, NULL);
-    GMatchInfo* mi;
-    g_regex_match(re, page->str, 0, &mi);
-    while (g_match_info_matches(mi) && results->len < MAX_RESULTS) {
-        char* href = g_match_info_fetch(mi, 1);
-        char* un = html_unescape(href);
-        char* t = ddg_target(un);
-        if (t && (!strncmp(t, "http://", 7) || !strncmp(t, "https://", 8)) && !skip_host(t))
-            g_ptr_array_add(results, t);
-        else
-            g_free(t);
-        g_free(un);
-        g_free(href);
-        g_match_info_next(mi, NULL);
-    }
-    g_match_info_free(mi);
-    g_regex_unref(re);
-}
-
-static char* search_cache_path(const char* query)
-{
-    char *key = index_key(query, plat), *c = cache_dir();
-    char* sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, key, -1);
-    char* name = g_strdup_printf("%s-%.32s", plat->dir, sum);
-    char* path = g_build_filename(c, "search", name, NULL);
-    g_free(name);
-    g_free(sum);
-    g_free(c);
-    g_free(key);
-    return path;
-}
-
-static GPtrArray* search_cache_load(const char* query)
-{
-    char *path = search_cache_path(query), *data = NULL;
-    GPtrArray* results = NULL;
-    GStatBuf st;
-    if (g_stat(path, &st) == 0 && time(NULL) - st.st_mtime < 7 * 24 * 3600 && g_file_get_contents(path, &data, NULL, NULL)) {
-        char** lines = g_strsplit(data, "\n", -1);
-        results = g_ptr_array_new_with_free_func(g_free);
-        for (char** l = lines; *l; l++)
-            if (**l)
-                g_ptr_array_add(results, g_strdup(*l));
-        g_strfreev(lines);
-        g_free(data);
-    }
-    g_free(path);
-    return results;
-}
-
-static void search_cache_save(const char* query, GPtrArray* results)
-{
-    char *path = search_cache_path(query), *dir = g_path_get_dirname(path);
-    GString* out = g_string_new(NULL);
-    for (guint i = 0; i < results->len; i++)
-        g_string_append_printf(out, "%s\n", (const char*)results->pdata[i]);
-    if (g_mkdir_with_parents(dir, 0755) == 0)
-        g_file_set_contents(path, out->str, (gssize)out->len, NULL);
-    g_string_free(out, TRUE);
-    g_free(dir);
-    g_free(path);
-}
-
-static GPtrArray* ddg_search(const char* query)
-{
-    GPtrArray* results = g_ptr_array_new_with_free_func(g_free);
-    char* q = g_strdup_printf("%s %s", query, plat->search);
-    char* esc = g_uri_escape_string(q, NULL, FALSE);
-    char* post = g_strdup_printf("q=%s&kl=wt-wt", esc);
-    GString* page = fetch_page("https://html.duckduckgo.com/html/", post, NULL);
-    ddg_collect(page, results, "class=\"result__a\"[^>]*href=\"([^\"]+)\"");
-    if (page)
-        g_string_free(page, TRUE);
-    if (results->len == 0 && !ddg_blocked) {
-        page = fetch_page("https://lite.duckduckgo.com/lite/", post, NULL);
-        ddg_collect(page, results, "rel=\"nofollow\" href=\"([^\"]+)\"");
-        if (page)
-            g_string_free(page, TRUE);
-    }
-    g_free(q);
-    g_free(esc);
-    g_free(post);
-    return results;
-}
-
-static gint cand_cmp(gconstpointer a, gconstpointer b)
-{
-    const Candidate *x = *(Candidate* const*)a, *y = *(Candidate* const*)b;
-    return y->score - x->score;
-}
-
-static void cand_free(gpointer p)
-{
-    Candidate* c = p;
-    g_free(c->url);
-    g_free(c->page);
-    g_free(c->name);
-    g_free(c);
-}
-
-static int looks_like_html(const char* path)
-{
-    char buf[256];
-    size_t n;
-    FILE* f = fopen(path, "rb");
-    if (!f)
-        return 1;
-    n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    buf[n] = '\0';
-    for (size_t i = 0; i < n; i++)
-        buf[i] = (char)tolower((unsigned char)buf[i]);
-    return n == 0 || strstr(buf, "<!doctype html") || strstr(buf, "<html");
-}
-
-static int is_archive(const char* path)
-{
-    unsigned char b[8] = { 0 };
-    FILE* f = fopen(path, "rb");
-    if (!f)
-        return 0;
-    if (fread(b, 1, sizeof(b), f) < 4) {
-        fclose(f);
-        return 0;
-    }
-    fclose(f);
-    return !memcmp(b, "PK\x03\x04", 4) || !memcmp(b, "7z\xbc\xaf", 4) || !memcmp(b, "Rar!", 4) || !memcmp(b, "\x1f\x8b", 2) || !memcmp(b, "BZh", 3) || !memcmp(b, "\xfd"
-                                                                                                                                                                  "7zXZ",
-               5);
-}
-
-static int tic_script_ok(const unsigned char* code, size_t n)
-{
-    /* Tiny Hat's TIC-80 builds only the Lua and Fennel runtimes. Mirror TIC-80's
-       language autodetection (the "<comment> script:" metatag parsed by
-       tic_tool_metatag and used by tic_get_script) and reject carts written for
-       any other runtime, which TIC-80 would otherwise feed to Lua, failing with
-       a confusing "unexpected symbol" parse error. */
-    static const char* comments[] = { "--", ";", "#", "//" };
-    char buf[4096], needle[16];
-    size_t len = MIN(n, sizeof buf - 1);
-    memcpy(buf, code, len);
-    buf[len] = '\0';
-    for (size_t i = 0; i < len; i++)
-        if (!code[i]) { /* the code chunk is zero padded */
-            buf[i] = '\0';
-            break;
-        }
-    for (size_t t = 0; t < G_N_ELEMENTS(comments); t++) {
-        snprintf(needle, sizeof needle, "%.2s script:", comments[t]);
-        const char* hit = strstr(buf, needle);
-        if (!hit)
-            continue;
-        hit += strlen(needle);
-        while (*hit == ' ' || *hit == '\t')
-            hit++;
-        int lua = !strncmp(hit, "lua", 3) && !isalnum((unsigned char)hit[3]);
-        int fennel = !strncmp(hit, "fennel", 6) && !isalnum((unsigned char)hit[6]);
-        return lua || fennel; /* janet, mruby, python (#) and js, wren (//) never run on Tiny Hat */
-    }
-    return 1;
-}
-
-static int tic_cart_ok(const unsigned char* d, size_t n)
-{
-    /* Mirror the chunk stream walk of TIC-80's tic_cart_load (src/cart.c): a
-       valid raw cartridge is a run of 4-byte chunk headers whose payloads cover
-       the file exactly and end with a code chunk, so plain text and other
-       non-cart files are rejected. Chunk types above CHUNK_LANG (20) are
-       rejected, as is a lang byte for an unsupported runtime. */
-    size_t ptr = 0;
-    long lang = -1;
-    int has_code = 0;
-    while (ptr + 4 <= n) {
-        unsigned type = d[ptr] & 0x1f;
-        unsigned size = d[ptr + 1] | (d[ptr + 2] << 8);
-        size_t payload = !size && (type == 5 || type == 19) ? 0x10000 : size; /* TIC_BANK_SIZE */
-        if (type > 20 || ptr + 4 + payload > n)
-            return 0;
-        if (type == 20) {
-            if (size == 1)
-                lang = d[ptr + 4];
-            else
-                lang = -1;
-        } else if (type == 5)
-            has_code = 1;
-        ptr += 4 + payload;
-    }
-    if (ptr != n || !has_code)
-        return 0;
-    if (lang >= 0 && lang != 10 && lang != 14) /* 10 = lua, 14 = fennel */
-        return 0;
-    /* find the first code chunk again to scan its script metatag */
-    ptr = 0;
-    while (ptr + 4 <= n) {
-        unsigned type = d[ptr] & 0x1f;
-        unsigned size = d[ptr + 1] | (d[ptr + 2] << 8);
-        size_t payload = !size && (type == 5 || type == 19) ? 0x10000 : size;
-        if (type == 5) {
-            size_t left = n - (ptr + 4);
-            return tic_script_ok(d + ptr + 4, MIN(payload, left));
-        }
-        ptr += 4 + payload;
-    }
+static size_t sink_write(char *ptr, size_t size, size_t nmemb, void *ud) {
+  Sink *s = ud;
+  size_t n = size * nmemb;
+  if (s->got + n > s->max)
     return 0;
+  s->got += n;
+  if (s->buf)
+    g_string_append_len(s->buf, ptr, (gssize)n);
+  else if (fwrite(ptr, 1, n, s->fp) != n)
+    return 0;
+  return n;
 }
 
-static int pe_header_ok(const char* path, int want_pe)
-{
-    unsigned char b[0x40];
-    uint32_t off;
-    unsigned char sig[4] = { 0 };
-    FILE* f = fopen(path, "rb");
-    if (!f)
-        return 0;
-    if (fread(b, 1, sizeof(b), f) < sizeof(b) || memcmp(b, "MZ", 2)) {
-        fclose(f);
-        return 0;
-    }
-    unsigned char stub[256] = { 0 };
-    size_t sn = fread(stub, 1, sizeof(stub) - 1, f);
-    for (size_t i = 0; i + 18 <= sn; i++) {
-        if (!memcmp(stub + i, "run in DOS mode", 15)) {
-            fclose(f);
-            return want_pe == 1;
-        }
-    }
-    off = (uint32_t)b[0x3c] | ((uint32_t)b[0x3d] << 8) | ((uint32_t)b[0x3e] << 16) | ((uint32_t)b[0x3f] << 24);
-    if (off >= 0x40 && fseek(f, (long)off, SEEK_SET) == 0 && fread(sig, 1, 4, f) >= 2) {
-        fclose(f);
-        if (!memcmp(sig, "PE\0\0", 4))
-            return want_pe == 1;
-        if (!memcmp(sig, "NE", 2))
-            return want_pe == 2;
-        /* LE/LX are used by DOS/4GW extenders, so allow them for DOS */
-        return !want_pe;
-    }
-    fclose(f);
-    return !want_pe;
+static void share_lock_cb(CURL *c, curl_lock_data data, curl_lock_access access,
+                          void *ud) {
+  (void)c;
+  (void)access;
+  (void)ud;
+  g_mutex_lock(&share_lock[data]);
 }
 
-static int iso_ok(const char* path)
-{
-    char b[5];
-    FILE* f = fopen(path, "rb");
-    int ok = f && fseek(f, 0x8001, SEEK_SET) == 0 && fread(b, 1, 5, f) == 5 && !memcmp(b, "CD001", 5);
-    if (f)
-        fclose(f);
-    return ok;
+static void share_unlock_cb(CURL *c, curl_lock_data data, void *ud) {
+  (void)c;
+  (void)ud;
+  g_mutex_unlock(&share_lock[data]);
 }
 
-static int dos_file_ok(const char* path)
-{
-    if (ext_in(path, " exe "))
-        return pe_header_ok(path, 0);
-    if (ext_in(path, " iso "))
-        return iso_ok(path);
+static void sink_reset(Sink *s) {
+  s->got = 0;
+  if (s->buf) {
+    g_string_truncate(s->buf, 0);
+  } else if (s->fp) {
+    fflush(s->fp);
+    rewind(s->fp);
+    if (ftruncate(fileno(s->fp), 0) != 0)
+      s->got = s->max;
+  }
+}
+
+static CURL *new_handle(void) {
+  CURL *c = curl_easy_init();
+  if (!c)
+    return NULL;
+  curl_easy_setopt(c, CURLOPT_USERAGENT, UA);
+  curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(c, CURLOPT_MAXREDIRS, 8L);
+  curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
+  curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+  curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 15L);
+  curl_easy_setopt(c, CURLOPT_TIMEOUT, 120L);
+  curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 512L);
+  curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 20L);
+  curl_easy_setopt(c, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+  curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, sink_write);
+  curl_easy_setopt(c, CURLOPT_COOKIEFILE, "");
+  if (share)
+    curl_easy_setopt(c, CURLOPT_SHARE, share);
+  return c;
+}
+
+static int fetch_with(CURL *c, const char *url, const char *post,
+                      struct curl_slist *hdr, Sink *s, char **effective) {
+  long code = 0;
+  CURLcode rc;
+  char *eff = NULL, *host = url_site(url);
+  struct curl_slist *all = NULL, *it;
+  if (host && host_limited && g_hash_table_contains(host_limited, host)) {
+    g_free(host);
+    return 0;
+  }
+  if (host && host_last) {
+    gint64 *last = g_hash_table_lookup(host_last, host);
+    gint64 gap = host_is(host, "duckduckgo.com") ? 4000000 : 500000;
+    gint64 wait = last ? *last + gap - g_get_monotonic_time() : 0;
+    if (wait > 0)
+      g_usleep((gulong)wait);
+  }
+  for (it = hdr; it; it = it->next)
+    all = curl_slist_append(all, it->data);
+  all = curl_slist_append(all, "Pragma:");
+  all = curl_slist_append(all, "Expect:");
+  curl_easy_setopt(c, CURLOPT_URL, url);
+  curl_easy_setopt(c, CURLOPT_WRITEDATA, s);
+  curl_easy_setopt(c, CURLOPT_HTTPHEADER, all);
+  if (post)
+    curl_easy_setopt(c, CURLOPT_POSTFIELDS, post);
+  else
+    curl_easy_setopt(c, CURLOPT_HTTPGET, 1L);
+  rc = curl_easy_perform(c);
+  curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+  if (code == 429) {
+    g_usleep(1500000);
+    sink_reset(s);
+    if (s->got == 0) {
+      rc = curl_easy_perform(c);
+      curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+    }
+  }
+  curl_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &eff);
+  if (host && host_last) {
+    gint64 *now = g_new(gint64, 1);
+    *now = g_get_monotonic_time();
+    g_hash_table_replace(host_last, g_strdup(host), now);
+    if (code == 429 || code == 503)
+      g_hash_table_add(host_limited, g_strdup(host));
+  }
+  g_free(host);
+  if (effective)
+    *effective = g_strdup(eff ? eff : url);
+  curl_slist_free_all(all);
+  return rc == CURLE_OK && code >= 200 && code < 300;
+}
+
+static int fetch(const char *url, const char *post, Sink *s, char **effective) {
+  CURL *c = new_handle();
+  int ok;
+  if (!c)
+    return 0;
+  ok = fetch_with(c, url, post, NULL, s, effective);
+  curl_easy_cleanup(c);
+  return ok;
+}
+
+static curl_off_t remote_size(const char *url) {
+  CURL *c = new_handle();
+  curl_off_t len = -1;
+  CURLcode rc;
+  if (!c)
+    return -1;
+  curl_easy_setopt(c, CURLOPT_URL, url);
+  curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
+  curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
+  rc = curl_easy_perform(c);
+  if (rc == CURLE_OK)
+    curl_easy_getinfo(c, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &len);
+  curl_easy_cleanup(c);
+  return len;
+}
+
+static int fetch_limited(const char *url, Sink *s, curl_off_t max) {
+  CURL *c = new_handle();
+  int ok;
+  if (!c)
+    return 0;
+  curl_easy_setopt(c, CURLOPT_MAXFILESIZE_LARGE, max);
+  ok = fetch_with(c, url, NULL, NULL, s, NULL);
+  curl_easy_cleanup(c);
+  return ok;
+}
+
+static GString *fetch_page(const char *url, const char *post,
+                           char **effective) {
+  Sink s = {g_string_new(NULL), NULL, 0, MAX_PAGE};
+  if (fetch(url, post, &s, effective))
+    return s.buf;
+  g_string_free(s.buf, TRUE);
+  if (effective) {
+    g_free(*effective);
+    *effective = NULL;
+  }
+  return NULL;
+}
+
+static char *html_unescape(const char *s) {
+  GString *o = g_string_new(NULL);
+  while (*s) {
+    if (!strncmp(s, "&amp;", 5)) {
+      g_string_append_c(o, '&');
+      s += 5;
+    } else if (!strncmp(s, "&#x2F;", 6) || !strncmp(s, "&#47;", 5)) {
+      g_string_append_c(o, '/');
+      s += s[2] == 'x' ? 6 : 5;
+    } else if (!strncmp(s, "&quot;", 6)) {
+      g_string_append_c(o, '"');
+      s += 6;
+    } else {
+      g_string_append_c(o, *s++);
+    }
+  }
+  return g_string_free(o, FALSE);
+}
+
+static char *resolve(const char *base, const char *href) {
+  GUri *b, *r;
+  char *out;
+  if (!href[0] || href[0] == '#' ||
+      !g_ascii_strncasecmp(href, "javascript:", 11) ||
+      !g_ascii_strncasecmp(href, "mailto:", 7))
+    return NULL;
+  b = g_uri_parse(base, G_URI_FLAGS_ENCODED, NULL);
+  if (!b)
+    return NULL;
+  r = g_uri_parse_relative(b, href, G_URI_FLAGS_ENCODED, NULL);
+  g_uri_unref(b);
+  if (!r)
+    return NULL;
+  if (g_strcmp0(g_uri_get_scheme(r), "http") &&
+      g_strcmp0(g_uri_get_scheme(r), "https")) {
+    g_uri_unref(r);
+    return NULL;
+  }
+  out = g_uri_to_string(r);
+  g_uri_unref(r);
+  return out;
+}
+
+static char *url_host(const char *url) {
+  GUri *u = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
+  char *h = NULL;
+  if (u) {
+    h = g_ascii_strdown(g_uri_get_host(u) ? g_uri_get_host(u) : "", -1);
+    g_uri_unref(u);
+  }
+  return h;
+}
+
+static int host_is(const char *host, const char *domain) {
+  size_t hl = strlen(host), dl = strlen(domain);
+  return hl >= dl && !strcmp(host + hl - dl, domain) &&
+         (hl == dl || host[hl - dl - 1] == '.');
+}
+
+static int skip_host(const char *url) {
+  char *h = url_host(url);
+  int skip = !h || !h[0] || host_is(h, "duckduckgo.com");
+  g_free(h);
+  return skip;
+}
+
+static char *url_filename(const char *url) {
+  GUri *u = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
+  char *name = NULL;
+  if (u) {
+    char *path = g_uri_unescape_string(g_uri_get_path(u), NULL);
+    if (path) {
+      name = g_path_get_basename(path);
+      g_free(path);
+    }
+    g_uri_unref(u);
+  }
+  return name;
+}
+
+static char *github_raw(const char *url) {
+  char *h = url_host(url), *out = NULL;
+  const char *blob;
+  if (h && !strcmp(h, "github.com") && (blob = strstr(url, "/blob/"))) {
+    out = g_strdup_printf("%.*s/raw/%s", (int)(blob - url), url, blob + 6);
+  }
+  g_free(h);
+  return out ? out : g_strdup(url);
+}
+
+static char *json_string(const char **pp) {
+  GString *o = g_string_new(NULL);
+  const char *p = *pp + 1;
+  while (*p && *p != '"') {
+    if (*p == '\\' && p[1]) {
+      p++;
+      switch (*p) {
+      case 'n':
+        g_string_append_c(o, '\n');
+        break;
+      case 't':
+        g_string_append_c(o, '\t');
+        break;
+      case 'u':
+        g_string_append_c(o, '?');
+        for (int i = 0; i < 4 && isxdigit((unsigned char)p[1]); i++)
+          p++;
+        break;
+      default:
+        g_string_append_c(o, *p);
+      }
+      p++;
+    } else {
+      g_string_append_c(o, *p++);
+    }
+  }
+  *pp = *p ? p + 1 : p;
+  return g_string_free(o, FALSE);
+}
+
+static char *json_top_string(const char *js, const char *key) {
+  int depth = 0;
+  const char *p = js;
+  while (*p) {
+    if (*p == '{' || *p == '[') {
+      depth++;
+      p++;
+    } else if (*p == '}' || *p == ']') {
+      depth--;
+      p++;
+    } else if (*p == '"') {
+      char *str = json_string(&p);
+      const char *q = p;
+      while (isspace((unsigned char)*q))
+        q++;
+      if (*q == ':' && depth == 1 && !strcmp(str, key)) {
+        q++;
+        while (isspace((unsigned char)*q))
+          q++;
+        g_free(str);
+        return *q == '"' ? json_string(&q) : NULL;
+      }
+      g_free(str);
+    } else {
+      p++;
+    }
+  }
+  return NULL;
+}
+
+static char *itch_game_url(const char *url) {
+  GUri *u = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
+  char *h = url_host(url), *out = NULL;
+  if (u && h && host_is(h, "itch.io") && strcmp(h, "itch.io") &&
+      strcmp(h, "www.itch.io")) {
+    const char *p = g_uri_get_path(u);
+    size_t n = p && p[0] == '/' ? strcspn(p + 1, "/") : 0;
+    if (n)
+      out = g_strdup_printf("https://%s/%.*s", h, (int)n, p + 1);
+  }
+  if (u)
+    g_uri_unref(u);
+  g_free(h);
+  return out;
+}
+
+static char *itch_csrf(const char *html) {
+  GMatchInfo *mi, *vi;
+  char *tok = NULL;
+  GRegex *re = g_regex_new(
+      "<(?:meta|input)\\s[^>]*\\bname=\"csrf_token\"[^>]*>", 0, 0, NULL);
+  GRegex *vre = g_regex_new("\\b(?:value|content)=\"([^\"]+)\"", 0, 0, NULL);
+  if (g_regex_match(re, html, 0, &mi)) {
+    char *tag = g_match_info_fetch(mi, 0);
+    if (g_regex_match(vre, tag, 0, &vi))
+      tok = g_match_info_fetch(vi, 1);
+    g_match_info_free(vi);
+    g_free(tag);
+  }
+  g_match_info_free(mi);
+  g_regex_unref(vre);
+  g_regex_unref(re);
+  return tok;
+}
+
+static char *itch_post(CURL *c, const char *url, const char *html,
+                       const char *referer) {
+  char *tok = itch_csrf(html), *esc, *post, *ref, *out = NULL;
+  struct curl_slist *hdr;
+  Sink s = {g_string_new(NULL), NULL, 0, MAX_PAGE};
+  if (!tok) {
+    g_string_free(s.buf, TRUE);
+    return NULL;
+  }
+  esc = g_uri_escape_string(tok, NULL, FALSE);
+  post = g_strdup_printf("csrf_token=%s", esc);
+  ref = g_strdup_printf("Referer: %s", referer);
+  hdr = curl_slist_append(NULL, "X-Requested-With: XMLHttpRequest");
+  hdr = curl_slist_append(hdr, ref);
+  if (fetch_with(c, url, post, hdr, &s, NULL))
+    out = json_top_string(s.buf->str, "url");
+  curl_slist_free_all(hdr);
+  g_string_free(s.buf, TRUE);
+  g_free(ref);
+  g_free(post);
+  g_free(esc);
+  g_free(tok);
+  return out;
+}
+
+static char *upload_ext(const char *title) {
+  char **parts = g_regex_split_simple("[\\s\\[\\](),]+", title, 0, 0);
+  char *ext = NULL;
+  for (int i = 0; parts[i] && !ext; i++)
+    if (ext_in(parts[i], plat->exts) || archive_name(parts[i]))
+      ext = g_ascii_strdown(strrchr(parts[i], '.') + 1, -1);
+  g_strfreev(parts);
+  return ext;
+}
+
+static void itch_uploads(GPtrArray *cands, const char *html, const char *page,
+                         int base) {
+  const char *slug = strrchr(page, '/') + 1;
+  GMatchInfo *mi;
+  GRegex *re = g_regex_new("data-upload_id=\"(\\d+)\"(?:(?!data-upload_id=).)*?"
+                           "<strong[^>]*\\btitle=\"([^\"]+)\"",
+                           G_REGEX_DOTALL, 0, NULL);
+  int i = 0;
+  g_regex_match(re, html, 0, &mi);
+  while (g_match_info_matches(mi)) {
+    char *id = g_match_info_fetch(mi, 1), *raw = g_match_info_fetch(mi, 2);
+    char *title = html_unescape(raw), *ext = upload_ext(title),
+         *lower = g_ascii_strdown(title, -1);
+    if (!ext && g_regex_match_simple(plat->keywords, lower, 0, 0))
+      ext = g_strndup(plat->exts + 1, strcspn(plat->exts + 1, " "));
+    if (ext) {
+      Candidate *c = g_new0(Candidate, 1);
+      c->url =
+          g_strdup_printf("%s/file/%s?source=view_game&as_props=1", page, id);
+      c->page = g_strdup(page);
+      c->name = g_strdup_printf("%s.%s", slug, ext);
+      c->direct = ext_in(c->name, plat->exts);
+      c->score = base + (c->direct ? 25 : -25) - i;
+      if (strstr(lower, "source"))
+        c->score -= 300;
+      if (g_regex_match_simple("\\b(old|beta|demo)\\b", lower, 0, 0))
+        c->score -= 20;
+      g_ptr_array_add(cands, c);
+    }
+    i++;
+    g_free(lower);
+    g_free(ext);
+    g_free(title);
+    g_free(raw);
+    g_free(id);
+    g_match_info_next(mi, NULL);
+  }
+  g_match_info_free(mi);
+  g_regex_unref(re);
+}
+
+static void itch_discover(GPtrArray *cands, GHashTable *seen, const char *query,
+                          const char *url) {
+  char *page = itch_game_url(url), *dl;
+  Sink s;
+  CURL *c;
+  int base;
+  if (!page || g_hash_table_contains(seen, page)) {
+    g_free(page);
+    return;
+  }
+  g_hash_table_add(seen, g_strdup(page));
+  base = match_score(query, strrchr(page, '/') + 1);
+  if (base <= 0 || !(c = new_handle())) {
+    g_free(page);
+    return;
+  }
+  status("Looking at %s", page);
+  s = (Sink){g_string_new(NULL), NULL, 0, MAX_PAGE};
+  if (fetch_with(c, page, NULL, NULL, &s, NULL)) {
+    if (strstr(s.buf->str, "data-upload_id=")) {
+      itch_uploads(cands, s.buf->str, page, base);
+    } else {
+      char *endpoint = g_strdup_printf("%s/download_url", page);
+      dl = itch_post(c, endpoint, s.buf->str, page);
+      g_free(endpoint);
+      if (dl) {
+        Sink d = {g_string_new(NULL), NULL, 0, MAX_PAGE};
+        if (fetch_with(c, dl, NULL, NULL, &d, NULL))
+          itch_uploads(cands, d.buf->str, page, base);
+        g_string_free(d.buf, TRUE);
+        g_free(dl);
+      }
+    }
+  }
+  g_string_free(s.buf, TRUE);
+  curl_easy_cleanup(c);
+  g_free(page);
+}
+
+static char *itch_resolve(Candidate *cand) {
+  CURL *c = new_handle();
+  Sink s = {g_string_new(NULL), NULL, 0, MAX_PAGE};
+  char *url = NULL;
+  if (c && fetch_with(c, cand->page, NULL, NULL, &s, NULL))
+    url = itch_post(c, cand->url, s.buf->str, cand->page);
+  g_string_free(s.buf, TRUE);
+  if (c)
+    curl_easy_cleanup(c);
+  return url;
+}
+
+static void consider(GPtrArray *cands, GHashTable *seen, const char *query,
+                     const char *url, int page_score) {
+  char *name, *raw;
+  int direct, score;
+  Candidate *c;
+  if (skip_host(url))
+    return;
+  name = url_filename(url);
+  if (!name)
+    return;
+  direct = ext_in(name, plat->exts);
+  if (!direct && !archive_name(name)) {
+    g_free(name);
+    return;
+  }
+  score = match_score(query, name);
+  if (score <= 0 && page_score > 0 &&
+      (!strcmp(plat->dir, "dos") || is_windows(plat)))
+    score = page_score / 2;
+  g_free(name);
+  if (score <= 0)
+    return;
+  if (g_hash_table_contains(seen, url))
+    return;
+  g_hash_table_add(seen, g_strdup(url));
+  raw = github_raw(url);
+  c = g_new0(Candidate, 1);
+  c->url = raw;
+  c->score = score + (direct ? 50 : 0);
+  c->direct = direct;
+  g_ptr_array_add(cands, c);
+}
+
+static int is_download_hop(const char *base, const char *url,
+                           const char *query) {
+  char *bh = url_host(base), *uh = url_host(url), *lower;
+  int same = bh && uh && !strcmp(bh, uh);
+  g_free(bh);
+  g_free(uh);
+  if (!same)
+    return 0;
+  lower = g_ascii_strdown(url, -1);
+  int ok = strstr(lower, "download") || strstr(lower, "/files") ||
+           strstr(lower, "/get/") || match_score(query, url) > 0;
+  g_free(lower);
+  return ok;
+}
+
+static GPtrArray *extract_links(const char *html, const char *base) {
+  GPtrArray *links = g_ptr_array_new_with_free_func(g_free);
+  GRegex *re = g_regex_new("href\\s*=\\s*[\"']([^\"'<>]+)[\"']",
+                           G_REGEX_CASELESS, 0, NULL);
+  GMatchInfo *mi;
+  g_regex_match(re, html, 0, &mi);
+  while (g_match_info_matches(mi)) {
+    char *href = g_match_info_fetch(mi, 1);
+    char *un = html_unescape(href);
+    char *abs = resolve(base, un);
+    if (abs)
+      g_ptr_array_add(links, abs);
+    g_free(un);
+    g_free(href);
+    g_match_info_next(mi, NULL);
+  }
+  g_match_info_free(mi);
+  g_regex_unref(re);
+  return links;
+}
+
+static char *ddg_target(const char *href) {
+  const char *u = strstr(href, "uddg=");
+  if (u) {
+    const char *end = strchr(u + 5, '&');
+    char *enc = end ? g_strndup(u + 5, (gsize)(end - u - 5)) : g_strdup(u + 5);
+    char *dec = g_uri_unescape_string(enc, NULL);
+    g_free(enc);
+    return dec;
+  }
+  if (!strncmp(href, "//", 2))
+    return g_strconcat("https:", href, NULL);
+  return g_strdup(href);
+}
+
+static char *ddg_block_path(void) {
+  char *c = cache_dir();
+  char *path = g_build_filename(c, "duckduckgo-limited", NULL);
+  g_free(c);
+  return path;
+}
+
+static gboolean ddg_recently_blocked(void) {
+  char *path = ddg_block_path();
+  GStatBuf st;
+  gboolean recent = g_stat(path, &st) == 0 && time(NULL) - st.st_mtime < 3600;
+  g_free(path);
+  return recent;
+}
+
+static void ddg_mark_blocked(void) {
+  char *c = cache_dir(), *path = ddg_block_path();
+  ddg_blocked = TRUE;
+  if (g_mkdir_with_parents(c, 0755) == 0)
+    g_file_set_contents(path, "", 0, NULL);
+  g_free(path);
+  g_free(c);
+}
+
+static void ddg_collect(GString *page, GPtrArray *results,
+                        const char *pattern) {
+  if (!page)
+    return;
+  if (strstr(page->str, "anomaly")) {
+    ddg_mark_blocked();
+    return;
+  }
+  GRegex *re = g_regex_new(pattern, 0, 0, NULL);
+  GMatchInfo *mi;
+  g_regex_match(re, page->str, 0, &mi);
+  while (g_match_info_matches(mi) && results->len < MAX_RESULTS) {
+    char *href = g_match_info_fetch(mi, 1);
+    char *un = html_unescape(href);
+    char *t = ddg_target(un);
+    if (t && (!strncmp(t, "http://", 7) || !strncmp(t, "https://", 8)) &&
+        !skip_host(t))
+      g_ptr_array_add(results, t);
+    else
+      g_free(t);
+    g_free(un);
+    g_free(href);
+    g_match_info_next(mi, NULL);
+  }
+  g_match_info_free(mi);
+  g_regex_unref(re);
+}
+
+static char *search_cache_path(const char *query) {
+  char *key = index_key(query, plat), *c = cache_dir();
+  char *sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, key, -1);
+  char *name = g_strdup_printf("%s-%.32s", plat->dir, sum);
+  char *path = g_build_filename(c, "search", name, NULL);
+  g_free(name);
+  g_free(sum);
+  g_free(c);
+  g_free(key);
+  return path;
+}
+
+static GPtrArray *search_cache_load(const char *query) {
+  char *path = search_cache_path(query), *data = NULL;
+  GPtrArray *results = NULL;
+  GStatBuf st;
+  if (g_stat(path, &st) == 0 && time(NULL) - st.st_mtime < 7 * 24 * 3600 &&
+      g_file_get_contents(path, &data, NULL, NULL)) {
+    char **lines = g_strsplit(data, "\n", -1);
+    results = g_ptr_array_new_with_free_func(g_free);
+    for (char **l = lines; *l; l++)
+      if (**l)
+        g_ptr_array_add(results, g_strdup(*l));
+    g_strfreev(lines);
+    g_free(data);
+  }
+  g_free(path);
+  return results;
+}
+
+static void search_cache_save(const char *query, GPtrArray *results) {
+  char *path = search_cache_path(query), *dir = g_path_get_dirname(path);
+  GString *out = g_string_new(NULL);
+  for (guint i = 0; i < results->len; i++)
+    g_string_append_printf(out, "%s\n", (const char *)results->pdata[i]);
+  if (g_mkdir_with_parents(dir, 0755) == 0)
+    g_file_set_contents(path, out->str, (gssize)out->len, NULL);
+  g_string_free(out, TRUE);
+  g_free(dir);
+  g_free(path);
+}
+
+static GPtrArray *ddg_search(const char *query) {
+  GPtrArray *results = g_ptr_array_new_with_free_func(g_free);
+  char *q = g_strdup_printf("%s %s", query, plat->search);
+  char *esc = g_uri_escape_string(q, NULL, FALSE);
+  char *post = g_strdup_printf("q=%s&kl=wt-wt", esc);
+  GString *page = fetch_page("https://html.duckduckgo.com/html/", post, NULL);
+  ddg_collect(page, results, "class=\"result__a\"[^>]*href=\"([^\"]+)\"");
+  if (page)
+    g_string_free(page, TRUE);
+  if (results->len == 0 && !ddg_blocked) {
+    page = fetch_page("https://lite.duckduckgo.com/lite/", post, NULL);
+    ddg_collect(page, results, "rel=\"nofollow\" href=\"([^\"]+)\"");
+    if (page)
+      g_string_free(page, TRUE);
+  }
+  g_free(q);
+  g_free(esc);
+  g_free(post);
+  return results;
+}
+
+static gint cand_cmp(gconstpointer a, gconstpointer b) {
+  const Candidate *x = *(Candidate *const *)a, *y = *(Candidate *const *)b;
+  return y->score - x->score;
+}
+
+static void cand_free(gpointer p) {
+  Candidate *c = p;
+  g_free(c->url);
+  g_free(c->page);
+  g_free(c->name);
+  g_free(c);
+}
+
+static int looks_like_html(const char *path) {
+  char buf[256];
+  size_t n;
+  FILE *f = fopen(path, "rb");
+  if (!f)
     return 1;
+  n = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  buf[n] = '\0';
+  for (size_t i = 0; i < n; i++)
+    buf[i] = (char)tolower((unsigned char)buf[i]);
+  return n == 0 || strstr(buf, "<!doctype html") || strstr(buf, "<html");
 }
 
-static int pe_runs(const char* path)
-{
-    unsigned char h[6];
-    unsigned int off = 0;
-    unsigned int machine;
-    FILE* f = fopen(path, "rb");
-    if (!f)
-        return 0;
-    int ok = fseek(f, 0x3c, SEEK_SET) == 0 && fread(h, 1, 4, f) == 4;
-    if (ok) {
-        off = h[0] | h[1] << 8 | h[2] << 16 | (unsigned int)h[3] << 24;
-        ok = off < 0x100000 && fseek(f, off, SEEK_SET) == 0 && fread(h, 1, 6, f) == 6 && !memcmp(h, "PE\0\0", 4);
+static int is_archive(const char *path) {
+  unsigned char b[8] = {0};
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return 0;
+  if (fread(b, 1, sizeof(b), f) < 4) {
+    fclose(f);
+    return 0;
+  }
+  fclose(f);
+  return !memcmp(b, "PK\x03\x04", 4) || !memcmp(b, "7z\xbc\xaf", 4) ||
+         !memcmp(b, "Rar!", 4) || !memcmp(b, "\x1f\x8b", 2) ||
+         !memcmp(b, "BZh", 3) ||
+         !memcmp(b,
+                 "\xfd"
+                 "7zXZ",
+                 5);
+}
+
+static int tic_script_ok(const unsigned char *code, size_t n) {
+  /* Tiny Hat's TIC-80 builds only the Lua and Fennel runtimes. Mirror TIC-80's
+     language autodetection (the "<comment> script:" metatag parsed by
+     tic_tool_metatag and used by tic_get_script) and reject carts written for
+     any other runtime, which TIC-80 would otherwise feed to Lua, failing with
+     a confusing "unexpected symbol" parse error. */
+  static const char *comments[] = {"--", ";", "#", "//"};
+  char buf[4096], needle[16];
+  size_t len = MIN(n, sizeof buf - 1);
+  memcpy(buf, code, len);
+  buf[len] = '\0';
+  for (size_t i = 0; i < len; i++)
+    if (!code[i]) { /* the code chunk is zero padded */
+      buf[i] = '\0';
+      break;
     }
-    fclose(f);
-    if (!ok)
-        return 0;
-    machine = h[4] | h[5] << 8;
-    if (!strcmp(plat->dir, "win32"))
-        return machine == 0x14c;
-    return machine == 0x14c || machine == 0x8664;
+  for (size_t t = 0; t < G_N_ELEMENTS(comments); t++) {
+    snprintf(needle, sizeof needle, "%.2s script:", comments[t]);
+    const char *hit = strstr(buf, needle);
+    if (!hit)
+      continue;
+    hit += strlen(needle);
+    while (*hit == ' ' || *hit == '\t')
+      hit++;
+    int lua = !strncmp(hit, "lua", 3) && !isalnum((unsigned char)hit[3]);
+    int fennel = !strncmp(hit, "fennel", 6) && !isalnum((unsigned char)hit[6]);
+    return lua || fennel; /* janet, mruby, python (#) and js, wren (//) never
+                             run on Tiny Hat */
+  }
+  return 1;
 }
 
-static int rom_ok(const char* path)
-{
-    unsigned char b[0x110];
-    size_t n;
-    FILE* f;
-    if (looks_like_html(path) || !(f = fopen(path, "rb")))
-        return 0;
-    n = fread(b, 1, sizeof(b), f);
+static int tic_cart_ok(const unsigned char *d, size_t n) {
+  /* Mirror the chunk stream walk of TIC-80's tic_cart_load (src/cart.c): a
+     valid raw cartridge is a run of 4-byte chunk headers whose payloads cover
+     the file exactly and end with a code chunk, so plain text and other
+     non-cart files are rejected. Chunk types above CHUNK_LANG (20) are
+     rejected, as is a lang byte for an unsupported runtime. */
+  size_t ptr = 0;
+  long lang = -1;
+  int has_code = 0;
+  while (ptr + 4 <= n) {
+    unsigned type = d[ptr] & 0x1f;
+    unsigned size = d[ptr + 1] | (d[ptr + 2] << 8);
+    size_t payload =
+        !size && (type == 5 || type == 19) ? 0x10000 : size; /* TIC_BANK_SIZE */
+    if (type > 20 || ptr + 4 + payload > n)
+      return 0;
+    if (type == 20) {
+      if (size == 1)
+        lang = d[ptr + 4];
+      else
+        lang = -1;
+    } else if (type == 5)
+      has_code = 1;
+    ptr += 4 + payload;
+  }
+  if (ptr != n || !has_code)
+    return 0;
+  if (lang >= 0 && lang != 10 && lang != 14) /* 10 = lua, 14 = fennel */
+    return 0;
+  /* find the first code chunk again to scan its script metatag */
+  ptr = 0;
+  while (ptr + 4 <= n) {
+    unsigned type = d[ptr] & 0x1f;
+    unsigned size = d[ptr + 1] | (d[ptr + 2] << 8);
+    size_t payload = !size && (type == 5 || type == 19) ? 0x10000 : size;
+    if (type == 5) {
+      size_t left = n - (ptr + 4);
+      return tic_script_ok(d + ptr + 4, MIN(payload, left));
+    }
+    ptr += 4 + payload;
+  }
+  return 0;
+}
+
+static int pe_header_ok(const char *path, int want_pe) {
+  unsigned char b[0x40];
+  uint32_t off;
+  unsigned char sig[4] = {0};
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return 0;
+  if (fread(b, 1, sizeof(b), f) < sizeof(b) || memcmp(b, "MZ", 2)) {
     fclose(f);
-    if (!strcmp(plat->dir, "chip8"))
-        return n >= 2 && memcmp(b, "\x89PNG", 4) && memcmp(b, "GIF8", 4) && memcmp(b, "%PDF", 4) && memcmp(b, "PK\x03\x04", 4);
-    if (n < sizeof(b) || !memcmp(b, "\xff\xd8\xff", 3) || !memcmp(b, "\x89PNG", 4) || !memcmp(b, "GIF8", 4) || !memcmp(b, "%PDF", 4))
-        return 0;
-    if (!strcmp(plat->dir, "tic80")) {
-        /* zip carts are extracted by install(), and the inner cart is
-           validated here, so a zip file is accepted as a cartridge */
-        if (!memcmp(b, "PK\x03\x04", 4))
-            return 1;
-        size_t full;
-        if (!(f = fopen(path, "rb")))
-            return 0;
-        fseek(f, 0, SEEK_END);
-        full = ftell(f);
-        rewind(f);
-        unsigned char* all = full && full <= (gsize)plat->max ? g_malloc(full) : NULL;
-        size_t got = all ? fread(all, 1, full, f) : 0;
-        fclose(f);
-        int ok = all && got == full && tic_cart_ok(all, got);
-        g_free(all);
-        return ok;
+    return 0;
+  }
+  unsigned char stub[256] = {0};
+  size_t sn = fread(stub, 1, sizeof(stub) - 1, f);
+  for (size_t i = 0; i + 18 <= sn; i++) {
+    if (!memcmp(stub + i, "run in DOS mode", 15)) {
+      fclose(f);
+      return want_pe == 1;
+    }
+  }
+  off = (uint32_t)b[0x3c] | ((uint32_t)b[0x3d] << 8) |
+        ((uint32_t)b[0x3e] << 16) | ((uint32_t)b[0x3f] << 24);
+  if (off >= 0x40 && fseek(f, (long)off, SEEK_SET) == 0 &&
+      fread(sig, 1, 4, f) >= 2) {
+    fclose(f);
+    if (!memcmp(sig, "PE\0\0", 4))
+      return want_pe == 1;
+    if (!memcmp(sig, "NE", 2))
+      return want_pe == 2;
+    /* LE/LX are used by DOS/4GW extenders, so allow them for DOS */
+    return !want_pe;
+  }
+  fclose(f);
+  return !want_pe;
+}
+
+static int iso_ok(const char *path) {
+  char b[5];
+  FILE *f = fopen(path, "rb");
+  int ok = f && fseek(f, 0x8001, SEEK_SET) == 0 && fread(b, 1, 5, f) == 5 &&
+           !memcmp(b, "CD001", 5);
+  if (f)
+    fclose(f);
+  return ok;
+}
+
+static int dos_file_ok(const char *path) {
+  if (ext_in(path, " exe "))
+    return pe_header_ok(path, 0);
+  if (ext_in(path, " iso "))
+    return iso_ok(path);
+  return 1;
+}
+
+static int pe_runs(const char *path) {
+  unsigned char h[6];
+  unsigned int off = 0;
+  unsigned int machine;
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return 0;
+  int ok = fseek(f, 0x3c, SEEK_SET) == 0 && fread(h, 1, 4, f) == 4;
+  if (ok) {
+    off = h[0] | h[1] << 8 | h[2] << 16 | (unsigned int)h[3] << 24;
+    ok = off < 0x100000 && fseek(f, off, SEEK_SET) == 0 &&
+         fread(h, 1, 6, f) == 6 && !memcmp(h, "PE\0\0", 4);
+  }
+  fclose(f);
+  if (!ok)
+    return 0;
+  machine = h[4] | h[5] << 8;
+  if (!strcmp(plat->dir, "win32"))
+    return machine == 0x14c;
+  return machine == 0x14c || machine == 0x8664;
+}
+
+static int rom_ok(const char *path) {
+  unsigned char b[0x110];
+  size_t n;
+  FILE *f;
+  if (looks_like_html(path) || !(f = fopen(path, "rb")))
+    return 0;
+  n = fread(b, 1, sizeof(b), f);
+  fclose(f);
+  if (!strcmp(plat->dir, "chip8"))
+    return n >= 2 && memcmp(b, "\x89PNG", 4) && memcmp(b, "GIF8", 4) &&
+           memcmp(b, "%PDF", 4) && memcmp(b, "PK\x03\x04", 4);
+  if (n < sizeof(b) || !memcmp(b, "\xff\xd8\xff", 3) ||
+      !memcmp(b, "\x89PNG", 4) || !memcmp(b, "GIF8", 4) ||
+      !memcmp(b, "%PDF", 4))
+    return 0;
+  if (!strcmp(plat->dir, "tic80")) {
+    /* zip carts are extracted by install(), and the inner cart is
+       validated here, so a zip file is accepted as a cartridge */
+    if (!memcmp(b, "PK\x03\x04", 4))
+      return 1;
+    size_t full;
+    if (!(f = fopen(path, "rb")))
+      return 0;
+    fseek(f, 0, SEEK_END);
+    full = ftell(f);
+    rewind(f);
+    unsigned char *all =
+        full && full <= (gsize)plat->max ? g_malloc(full) : NULL;
+    size_t got = all ? fread(all, 1, full, f) : 0;
+    fclose(f);
+    int ok = all && got == full && tic_cart_ok(all, got);
+    g_free(all);
+    return ok;
+  }
+  if (is_windows(plat))
+    return pe_header_ok(path, win_kind()) && (win_kind() == 2 || pe_runs(path));
+  if (!strcmp(plat->dir, "dos"))
+    return dos_file_ok(path);
+  if (!strcmp(plat->dir, "gba"))
+    return b[0xb2] == 0x96;
+  if (!strcmp(plat->dir, "nes") && ext_in(path, " nes "))
+    return !memcmp(b, "NES\x1a", 4);
+  if (!strcmp(plat->dir, "genesis") && !ext_in(path, " smd ")) {
+    for (size_t i = 0x100; i + 4 <= sizeof(b); i++)
+      if (!memcmp(b + i, "SEGA", 4))
+        return 1;
+    return 0;
+  }
+  return 1;
+}
+
+static char *find_rom_in(const char *dir, const char *query) {
+  GDir *d = g_dir_open(dir, 0, NULL);
+  const char *n;
+  char *best = NULL;
+  int best_score = -1;
+  if (!d)
+    return NULL;
+  while ((n = g_dir_read_name(d))) {
+    char *p = g_build_filename(dir, n, NULL);
+    char *hit = NULL;
+    int s;
+    if (g_file_test(p, G_FILE_TEST_IS_SYMLINK)) {
+      g_free(p);
+      continue;
+    }
+    if (g_file_test(p, G_FILE_TEST_IS_DIR)) {
+      hit = find_rom_in(p, query);
+      g_free(p);
+      p = hit;
+    } else if (!ext_in(n, plat->exts) || !rom_ok(p)) {
+      g_free(p);
+      continue;
+    }
+    if (!p)
+      continue;
+    s = match_score(query, p);
+    if (s > best_score) {
+      g_free(best);
+      best = p;
+      best_score = s;
+    } else {
+      g_free(p);
+    }
+  }
+  g_dir_close(d);
+  return best;
+}
+
+static int remove_tree(const char *path) {
+  GDir *d = g_dir_open(path, 0, NULL);
+  const char *n;
+  if (d) {
+    while ((n = g_dir_read_name(d))) {
+      char *p = g_build_filename(path, n, NULL);
+      if (g_file_test(p, G_FILE_TEST_IS_DIR) &&
+          !g_file_test(p, G_FILE_TEST_IS_SYMLINK))
+        remove_tree(p);
+      else
+        unlink(p);
+      g_free(p);
+    }
+    g_dir_close(d);
+  }
+  return rmdir(path);
+}
+
+static int move_file(const char *src, const char *dst) {
+  char *data = NULL;
+  gsize len = 0;
+  int ok;
+  if (!rename(src, dst))
+    return 1;
+  if (!g_file_get_contents(src, &data, &len, NULL))
+    return 0;
+  ok = g_file_set_contents(dst, data, (gssize)len, NULL);
+  g_free(data);
+  if (ok)
+    unlink(src);
+  return ok;
+}
+
+static int same_name(const char *ns, const char *name) {
+  char nw[256];
+  if (!name)
+    return 0;
+  norm(name, nw, sizeof(nw));
+  return nw[0] && (!strcmp(ns, nw) || (strlen(ns) == 8 && !strncmp(ns, nw, 8)));
+}
+
+static int name_affinity(const char *a, const char *b) {
+  char nb[256];
+  size_t la, lb, pre = 0;
+  if (!a || !b)
+    return 0;
+  norm(b, nb, sizeof(nb));
+  la = strlen(a);
+  lb = strlen(nb);
+  if (la < 3 || lb < 3)
+    return 0;
+  if ((la >= 4 && strstr(nb, a)) || (lb >= 4 && strstr(a, nb)))
+    return 2;
+  while (pre < la && pre < lb && a[pre] == nb[pre])
+    pre++;
+  return pre >= 4 || (la == 3 && pre == la) ? 1 : 0;
+}
+
+static int dos_junk(const char *ns) {
+  static const char *prefixes[] = {
+      "setup",   "install",  "setsound", "sndsetup", "catalog", "order",
+      "readme",  "manual",   "uninst",   "dos4gw",   "cwsdpmi", "univbe",
+      "pkunzip", "pkunzjr",  "loadfix",  "mpscopy",  "apogee",  "vendor",
+      "info",    "register", "ordrfrm",  "ordform",  "help",    "hints",
+      "deice",   "loadpats", "unzip",    "mouse",    "config",  "soundset"};
+  for (size_t i = 0; i < G_N_ELEMENTS(prefixes); i++)
+    if (!strncmp(ns, prefixes[i], strlen(prefixes[i])))
+      return 1;
+  return 0;
+}
+
+static void dos_scan(const char *dir, int depth, const char *game,
+                     const char *query, char **best, int *best_rank,
+                     int *best_depth) {
+  GDir *d = g_dir_open(dir, 0, NULL);
+  char *folder = g_path_get_basename(dir);
+  const char *n;
+  if (!d) {
+    g_free(folder);
+    return;
+  }
+  while ((n = g_dir_read_name(d))) {
+    char *p = g_build_filename(dir, n, NULL), *st, ns[64];
+    int rank;
+    if (g_file_test(p, G_FILE_TEST_IS_SYMLINK)) {
+      g_free(p);
+      continue;
+    }
+    if (g_file_test(p, G_FILE_TEST_IS_DIR)) {
+      if (strcmp(n, "__MACOSX"))
+        dos_scan(p, depth + 1, game, query, best, best_rank, best_depth);
+      g_free(p);
+      continue;
     }
     if (is_windows(plat))
-        return pe_header_ok(path, win_kind()) && (win_kind() == 2 || pe_runs(path));
-    if (!strcmp(plat->dir, "dos"))
-        return dos_file_ok(path);
-    if (!strcmp(plat->dir, "gba"))
-        return b[0xb2] == 0x96;
-    if (!strcmp(plat->dir, "nes") && ext_in(path, " nes "))
-        return !memcmp(b, "NES\x1a", 4);
-    if (!strcmp(plat->dir, "genesis") && !ext_in(path, " smd ")) {
-        for (size_t i = 0x100; i + 4 <= sizeof(b); i++)
-            if (!memcmp(b + i, "SEGA", 4))
-                return 1;
-        return 0;
+      rank = ext_in(n, " exe ") ? 10 : 0;
+    else
+      rank = ext_in(n, " bat ")   ? 10
+             : ext_in(n, " exe ") ? 20
+             : ext_in(n, " com ") ? 30
+                                  : 0;
+    st = stem(n);
+    norm(st, ns, sizeof(ns));
+    g_free(st);
+    if (!rank || dos_junk(ns)) {
+      g_free(p);
+      continue;
     }
-    return 1;
-}
-
-static char* find_rom_in(const char* dir, const char* query)
-{
-    GDir* d = g_dir_open(dir, 0, NULL);
-    const char* n;
-    char* best = NULL;
-    int best_score = -1;
-    if (!d)
-        return NULL;
-    while ((n = g_dir_read_name(d))) {
-        char* p = g_build_filename(dir, n, NULL);
-        char* hit = NULL;
-        int s;
-        if (g_file_test(p, G_FILE_TEST_IS_SYMLINK)) {
-            g_free(p);
-            continue;
-        }
-        if (g_file_test(p, G_FILE_TEST_IS_DIR)) {
-            hit = find_rom_in(p, query);
-            g_free(p);
-            p = hit;
-        } else if (!ext_in(n, plat->exts) || !rom_ok(p)) {
-            g_free(p);
-            continue;
-        }
-        if (!p)
-            continue;
-        s = match_score(query, p);
-        if (s > best_score) {
-            g_free(best);
-            best = p;
-            best_score = s;
-        } else {
-            g_free(p);
-        }
+    if ((is_windows(plat) && !pe_header_ok(p, win_kind())) ||
+        (!strcmp(plat->dir, "dos") && !dos_file_ok(p))) {
+      g_free(p);
+      continue;
     }
-    g_dir_close(d);
-    return best;
-}
-
-static int remove_tree(const char* path)
-{
-    GDir* d = g_dir_open(path, 0, NULL);
-    const char* n;
-    if (d) {
-        while ((n = g_dir_read_name(d))) {
-            char* p = g_build_filename(path, n, NULL);
-            if (g_file_test(p, G_FILE_TEST_IS_DIR) && !g_file_test(p, G_FILE_TEST_IS_SYMLINK))
-                remove_tree(p);
-            else
-                unlink(p);
-            g_free(p);
-        }
-        g_dir_close(d);
-    }
-    return rmdir(path);
-}
-
-static int move_file(const char* src, const char* dst)
-{
-    char* data = NULL;
-    gsize len = 0;
-    int ok;
-    if (!rename(src, dst))
-        return 1;
-    if (!g_file_get_contents(src, &data, &len, NULL))
-        return 0;
-    ok = g_file_set_contents(dst, data, (gssize)len, NULL);
-    g_free(data);
-    if (ok)
-        unlink(src);
-    return ok;
-}
-
-static int same_name(const char* ns, const char* name)
-{
-    char nw[256];
-    if (!name)
-        return 0;
-    norm(name, nw, sizeof(nw));
-    return nw[0] && (!strcmp(ns, nw) || (strlen(ns) == 8 && !strncmp(ns, nw, 8)));
-}
-
-static int name_affinity(const char* a, const char* b)
-{
-    char nb[256];
-    size_t la, lb, pre = 0;
-    if (!a || !b)
-        return 0;
-    norm(b, nb, sizeof(nb));
-    la = strlen(a);
-    lb = strlen(nb);
-    if (la < 3 || lb < 3)
-        return 0;
-    if ((la >= 4 && strstr(nb, a)) || (lb >= 4 && strstr(a, nb)))
-        return 2;
-    while (pre < la && pre < lb && a[pre] == nb[pre])
-        pre++;
-    return pre >= 4 || (la == 3 && pre == la) ? 1 : 0;
-}
-
-static int dos_junk(const char* ns)
-{
-    static const char* prefixes[] = { "setup", "install", "setsound", "sndsetup", "catalog", "order", "readme", "manual",
-        "uninst", "dos4gw", "cwsdpmi", "univbe", "pkunzip", "pkunzjr", "loadfix", "mpscopy", "apogee", "vendor", "info",
-        "register", "ordrfrm", "ordform", "help", "hints", "deice", "loadpats", "unzip", "mouse", "config", "soundset" };
-    for (size_t i = 0; i < G_N_ELEMENTS(prefixes); i++)
-        if (!strncmp(ns, prefixes[i], strlen(prefixes[i])))
-            return 1;
-    return 0;
-}
-
-static void dos_scan(const char* dir, int depth, const char* game, const char* query, char** best, int* best_rank,
-    int* best_depth)
-{
-    GDir* d = g_dir_open(dir, 0, NULL);
-    char* folder = g_path_get_basename(dir);
-    const char* n;
-    if (!d) {
-        g_free(folder);
-        return;
-    }
-    while ((n = g_dir_read_name(d))) {
-        char *p = g_build_filename(dir, n, NULL), *st, ns[64];
-        int rank;
-        if (g_file_test(p, G_FILE_TEST_IS_SYMLINK)) {
-            g_free(p);
-            continue;
-        }
-        if (g_file_test(p, G_FILE_TEST_IS_DIR)) {
-            if (strcmp(n, "__MACOSX"))
-                dos_scan(p, depth + 1, game, query, best, best_rank, best_depth);
-            g_free(p);
-            continue;
-        }
-        if (is_windows(plat))
-            rank = ext_in(n, " exe ") ? 10 : 0;
-        else
-            rank = ext_in(n, " bat ") ? 10 : ext_in(n, " exe ") ? 20
-                : ext_in(n, " com ")                            ? 30
-                                                                : 0;
-        st = stem(n);
-        norm(st, ns, sizeof(ns));
-        g_free(st);
-        if (!rank || dos_junk(ns)) {
-            g_free(p);
-            continue;
-        }
-        if ((is_windows(plat) && !pe_header_ok(p, win_kind()))
-            || (!strcmp(plat->dir, "dos") && !dos_file_ok(p))) {
-            g_free(p);
-            continue;
-        }
-        int aff = MAX(name_affinity(ns, game), MAX(name_affinity(ns, query), depth ? name_affinity(ns, folder) : 0));
-        if (same_name(ns, game) || same_name(ns, query) || (depth && same_name(ns, folder)) || (ext_in(n, " bat ") && aff == 2))
-            rank = 0;
-        else if (!strcmp(ns, "go") || !strcmp(ns, "play") || !strcmp(ns, "start") || !strcmp(ns, "run") || !strcmp(ns, "game"))
-            rank = 3;
-        else if (aff == 2)
-            rank = 5;
-        else if (name_affinity(ns, game) || name_affinity(ns, query) || (depth && name_affinity(ns, folder)))
-            rank += -2;
-        if (!*best || rank < *best_rank || (rank == *best_rank && (depth < *best_depth || (depth == *best_depth && strcmp(p, *best) < 0)))) {
-            g_free(*best);
-            *best = p;
-            *best_rank = rank;
-            *best_depth = depth;
-        } else {
-            g_free(p);
-        }
-    }
-    g_dir_close(d);
-    g_free(folder);
-}
-
-static void dos_folder_name(const char* game, const char* query, char* out, size_t n)
-{
-    static const char* filler[] = { "dosbox", "msdos", "dos", "shareware", "freeware", "sw", "full", "game", "games",
-        "download", "setup", "install", "the" };
-    GString* kept = g_string_new(NULL);
-    char** words = game ? g_regex_split_simple("[^A-Za-z0-9]+", game, 0, 0) : NULL;
-    for (int i = 0; words && words[i]; i++) {
-        char w[64];
-        gboolean drop = FALSE;
-        norm(words[i], w, sizeof(w));
-        for (size_t j = 0; j < G_N_ELEMENTS(filler) && !drop; j++)
-            drop = !strcmp(w, filler[j]);
-        if (!drop && !(strlen(w) == 4 && (!strncmp(w, "19", 2) || !strncmp(w, "20", 2)) && isdigit((unsigned char)w[2])
-                && isdigit((unsigned char)w[3])))
-            g_string_append(kept, w);
-    }
-    g_strfreev(words);
-    norm(kept->len >= 3 ? kept->str : query, out, n);
-    g_string_free(kept, TRUE);
-}
-
-static char* find_disc(const char* dir, int depth)
-{
-    GDir* d = depth < 4 ? g_dir_open(dir, 0, NULL) : NULL;
-    char *cue = NULL, *iso = NULL, *sub = NULL;
-    const char* n;
-    if (!d)
-        return NULL;
-    while ((n = g_dir_read_name(d))) {
-        char* p = g_build_filename(dir, n, NULL);
-        if (g_file_test(p, G_FILE_TEST_IS_SYMLINK)) {
-            g_free(p);
-        } else if (g_file_test(p, G_FILE_TEST_IS_DIR)) {
-            if (!sub && strcmp(n, "__MACOSX"))
-                sub = find_disc(p, depth + 1);
-            g_free(p);
-        } else if (!cue && ext_in(n, " cue ")) {
-            cue = p;
-        } else if (!iso && ext_in(n, " iso ") && iso_ok(p)) {
-            iso = p;
-        } else {
-            g_free(p);
-        }
-    }
-    g_dir_close(d);
-    if (cue) {
-        g_free(iso);
-        g_free(sub);
-        return cue;
-    }
-    if (iso) {
-        g_free(sub);
-        return iso;
-    }
-    return sub;
-}
-
-static char* dos_path(const char* rel)
-{
-    char* r = g_strdup(rel);
-    for (char* q = r; *q; q++)
-        if (*q == '/')
-            *q = '\\';
-    return r;
-}
-
-static char* write_play_bat(const char* target, const char* disc_rel, char drive, const char* prog_rel)
-{
-    GString* b = g_string_new("@echo off\r\n");
-    char *disc = dos_path(disc_rel), *path;
-    g_string_append_printf(b, "imgmount d %s -t iso\r\n", disc);
-    if (drive == 'd')
-        g_string_append(b, "d:\r\n");
-    if (prog_rel) {
-        char *prog = dos_path(prog_rel), *slash = strrchr(prog, '\\');
-        if (slash) {
-            *slash = '\0';
-            g_string_append_printf(b, drive == 'd' ? "cd \\%s\r\n" : "cd %s\r\n", prog);
-            g_string_append_printf(b, "%s\r\n", slash + 1);
-        } else {
-            g_string_append_printf(b, "%s\r\n", prog);
-        }
-        g_free(prog);
+    int aff = MAX(
+        name_affinity(ns, game),
+        MAX(name_affinity(ns, query), depth ? name_affinity(ns, folder) : 0));
+    if (same_name(ns, game) || same_name(ns, query) ||
+        (depth && same_name(ns, folder)) || (ext_in(n, " bat ") && aff == 2))
+      rank = 0;
+    else if (!strcmp(ns, "go") || !strcmp(ns, "play") || !strcmp(ns, "start") ||
+             !strcmp(ns, "run") || !strcmp(ns, "game"))
+      rank = 3;
+    else if (aff == 2)
+      rank = 5;
+    else if (name_affinity(ns, game) || name_affinity(ns, query) ||
+             (depth && name_affinity(ns, folder)))
+      rank += -2;
+    if (!*best || rank < *best_rank ||
+        (rank == *best_rank &&
+         (depth < *best_depth ||
+          (depth == *best_depth && strcmp(p, *best) < 0)))) {
+      g_free(*best);
+      *best = p;
+      *best_rank = rank;
+      *best_depth = depth;
     } else {
-        g_string_append(b, "d:\r\ndir /w\r\n");
+      g_free(p);
     }
-    path = g_build_filename(target, "PLAY.BAT", NULL);
-    if (!g_file_set_contents(path, b->str, (gssize)b->len, NULL)) {
-        g_free(path);
-        path = NULL;
-    }
-    g_string_free(b, TRUE);
-    g_free(disc);
-    return path;
+  }
+  g_dir_close(d);
+  g_free(folder);
 }
 
-static char* dos_target(const char* game, const char* query)
-{
-    char *dir, *target, nm[256], base[33];
-    int dos = !strcmp(plat->dir, "dos");
-    size_t len = 0, lim = dos ? 8 : 32;
-    dos_folder_name(game, query, nm, sizeof(nm));
-    for (; nm[len] && len < lim; len++)
-        base[len] = dos ? (char)toupper((unsigned char)nm[len]) : nm[len];
-    base[len] = '\0';
-    if (!len)
-        g_strlcpy(base, "GAME", sizeof(base));
-    dir = rom_dir();
-    g_mkdir_with_parents(dir, 0755);
-    target = g_build_filename(dir, base, NULL);
-    for (char i = '2'; g_file_test(target, G_FILE_TEST_EXISTS) && i <= '9'; i++) {
-        size_t k = len < lim ? len : lim - 1;
-        base[k] = i;
-        base[k + 1] = '\0';
-        g_free(target);
-        target = g_build_filename(dir, base, NULL);
+static void dos_folder_name(const char *game, const char *query, char *out,
+                            size_t n) {
+  static const char *filler[] = {
+      "dosbox", "msdos", "dos",      "shareware", "freeware", "sw", "full",
+      "game",   "games", "download", "setup",     "install",  "the"};
+  GString *kept = g_string_new(NULL);
+  char **words =
+      game ? g_regex_split_simple("[^A-Za-z0-9]+", game, 0, 0) : NULL;
+  for (int i = 0; words && words[i]; i++) {
+    char w[64];
+    gboolean drop = FALSE;
+    norm(words[i], w, sizeof(w));
+    for (size_t j = 0; j < G_N_ELEMENTS(filler) && !drop; j++)
+      drop = !strcmp(w, filler[j]);
+    if (!drop &&
+        !(strlen(w) == 4 && (!strncmp(w, "19", 2) || !strncmp(w, "20", 2)) &&
+          isdigit((unsigned char)w[2]) && isdigit((unsigned char)w[3])))
+      g_string_append(kept, w);
+  }
+  g_strfreev(words);
+  norm(kept->len >= 3 ? kept->str : query, out, n);
+  g_string_free(kept, TRUE);
+}
+
+static char *find_disc(const char *dir, int depth) {
+  GDir *d = depth < 4 ? g_dir_open(dir, 0, NULL) : NULL;
+  char *cue = NULL, *iso = NULL, *sub = NULL;
+  const char *n;
+  if (!d)
+    return NULL;
+  while ((n = g_dir_read_name(d))) {
+    char *p = g_build_filename(dir, n, NULL);
+    if (g_file_test(p, G_FILE_TEST_IS_SYMLINK)) {
+      g_free(p);
+    } else if (g_file_test(p, G_FILE_TEST_IS_DIR)) {
+      if (!sub && strcmp(n, "__MACOSX"))
+        sub = find_disc(p, depth + 1);
+      g_free(p);
+    } else if (!cue && ext_in(n, " cue ")) {
+      cue = p;
+    } else if (!iso && ext_in(n, " iso ") && iso_ok(p)) {
+      iso = p;
+    } else {
+      g_free(p);
     }
-    g_free(dir);
-    if (g_file_test(target, G_FILE_TEST_EXISTS)) {
-        g_free(target);
-        return NULL;
+  }
+  g_dir_close(d);
+  if (cue) {
+    g_free(iso);
+    g_free(sub);
+    return cue;
+  }
+  if (iso) {
+    g_free(sub);
+    return iso;
+  }
+  return sub;
+}
+
+static char *dos_path(const char *rel) {
+  char *r = g_strdup(rel);
+  for (char *q = r; *q; q++)
+    if (*q == '/')
+      *q = '\\';
+  return r;
+}
+
+static char *write_play_bat(const char *target, const char *disc_rel,
+                            char drive, const char *prog_rel) {
+  GString *b = g_string_new("@echo off\r\n");
+  char *disc = dos_path(disc_rel), *path;
+  g_string_append_printf(b, "imgmount d %s -t iso\r\n", disc);
+  if (drive == 'd')
+    g_string_append(b, "d:\r\n");
+  if (prog_rel) {
+    char *prog = dos_path(prog_rel), *slash = strrchr(prog, '\\');
+    if (slash) {
+      *slash = '\0';
+      g_string_append_printf(b, drive == 'd' ? "cd \\%s\r\n" : "cd %s\r\n",
+                             prog);
+      g_string_append_printf(b, "%s\r\n", slash + 1);
+    } else {
+      g_string_append_printf(b, "%s\r\n", prog);
     }
-    return target;
-}
-
-static int move_tree(const char* from, const char* to)
-{
-    char* argv[] = { "cp", "-a", (char*)from, (char*)to, NULL };
-    int st = 1;
-    if (rename(from, to) == 0)
-        return 1;
-    return g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, &st, NULL) && g_spawn_check_wait_status(st, NULL);
-}
-
-static int unpack(const char* file, const char* into)
-{
-    char* argv[] = { "bsdtar", "-xf", (char*)file, "-C", (char*)into, NULL };
-    int st = 1;
-    g_mkdir_with_parents(into, 0700);
-    return g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL, &st, NULL)
-        && g_spawn_check_wait_status(st, NULL);
-}
-
-static char* root_installer(const char* dir)
-{
-    static const char* dos_installers[] = { "install.exe", "install.bat", "install.com", "setup.exe", "setup.bat", "setup.com" };
-    static const char* win_installers[] = { "setup.exe", "install.exe" };
-    const char* const* names = is_windows(plat) ? win_installers : dos_installers;
-    size_t count = is_windows(plat) ? G_N_ELEMENTS(win_installers) : G_N_ELEMENTS(dos_installers);
-    GDir* d = g_dir_open(dir, 0, NULL);
-    char* found = NULL;
-    const char* n;
-    while (d && !found && (n = g_dir_read_name(d)))
-        for (size_t i = 0; i < count && !found; i++)
-            if (!g_ascii_strcasecmp(n, names[i])) {
-                char* p = g_build_filename(dir, n, NULL);
-                if (!ext_in(p, " exe ") || pe_header_ok(p, is_windows(plat) ? win_kind() : 0))
-                    found = p;
-                else
-                    g_free(p);
-            }
-    if (d)
-        g_dir_close(d);
-    return found;
-}
-
-static char* disc_program(const char* disc, const char* work, const char* game, const char* query)
-{
-    char *cd, *best = NULL, *rel = NULL;
-    int rank = 0, depth = 0;
-    if (!ext_in(disc, " iso "))
-        return NULL;
-    cd = g_build_filename(work, "cd", NULL);
-    if (unpack(disc, cd)) {
-        dos_scan(cd, 0, game, query, &best, &rank, &depth);
-        if (!best)
-            best = root_installer(cd);
-        if (best)
-            rel = g_strdup(best + strlen(cd) + 1);
-    }
-    g_free(best);
-    g_free(cd);
-    return rel;
-}
-
-static char* install_dos_disc(const char* disc, const char* work, const char* game, const char* query, gboolean whole_dir)
-{
-    char *target = dos_target(game, query), *prog, *dest = NULL, *name, *from, *moved;
-    if (!target)
-        return NULL;
-    prog = disc_program(disc, work, game, query);
-    name = g_strdup(ext_in(disc, " cue ") ? "CD.CUE" : "CD.ISO");
-    if (whole_dir) {
-        from = g_path_get_dirname(disc);
-        if (move_tree(from, target)) {
-            char* base = g_path_get_basename(disc);
-            char* old = g_build_filename(target, base, NULL);
-            moved = g_build_filename(target, name, NULL);
-            if (rename(old, moved) == 0)
-                dest = write_play_bat(target, name, 'd', prog);
-            g_free(moved);
-            g_free(old);
-            g_free(base);
-        }
-        g_free(from);
-    } else if (g_mkdir_with_parents(target, 0755) == 0) {
-        moved = g_build_filename(target, name, NULL);
-        if (move_file(disc, moved))
-            dest = write_play_bat(target, name, 'd', prog);
-        g_free(moved);
-    }
-    g_free(name);
     g_free(prog);
-    g_free(target);
-    return dest;
+  } else {
+    g_string_append(b, "d:\r\ndir /w\r\n");
+  }
+  path = g_build_filename(target, "PLAY.BAT", NULL);
+  if (!g_file_set_contents(path, b->str, (gssize)b->len, NULL)) {
+    g_free(path);
+    path = NULL;
+  }
+  g_string_free(b, TRUE);
+  g_free(disc);
+  return path;
 }
 
-static char* install_dos(const char* extract, const char* game, const char* query, const char* disc)
-{
-    GDir* d = g_dir_open(extract, 0, NULL);
-    char *root = g_strdup(extract), *best = NULL, *target, *dest = NULL;
-    const char* n;
-    int count = 0, rank = 0, depth = 0;
-    if (d) {
-        char* only = NULL;
-        while ((n = g_dir_read_name(d))) {
-            count++;
-            g_free(only);
-            only = g_build_filename(extract, n, NULL);
-        }
-        g_dir_close(d);
-        if (count == 1 && g_file_test(only, G_FILE_TEST_IS_DIR) && !g_file_test(only, G_FILE_TEST_IS_SYMLINK)) {
-            g_free(root);
-            root = only;
-        } else {
-            g_free(only);
-        }
-    }
-    dos_scan(root, 0, game, query, &best, &rank, &depth);
-    if (!best && is_windows(plat))
-        best = root_installer(root);
-    if (!best || !(target = dos_target(game, query))) {
-        g_free(best);
-        g_free(root);
-        return NULL;
-    }
-    if (move_tree(root, target)) {
-        if (disc && g_str_has_prefix(disc, root) && disc[strlen(root)] == '/')
-            dest = write_play_bat(target, disc + strlen(root) + 1, 'c', best + strlen(root) + 1);
-        else
-            dest = g_strconcat(target, best + strlen(root), NULL);
-    }
+static char *dos_target(const char *game, const char *query) {
+  char *dir, *target, nm[256], base[33];
+  int dos = !strcmp(plat->dir, "dos");
+  size_t len = 0, lim = dos ? 8 : 32;
+  dos_folder_name(game, query, nm, sizeof(nm));
+  for (; nm[len] && len < lim; len++)
+    base[len] = dos ? (char)toupper((unsigned char)nm[len]) : nm[len];
+  base[len] = '\0';
+  if (!len)
+    g_strlcpy(base, "GAME", sizeof(base));
+  dir = rom_dir();
+  g_mkdir_with_parents(dir, 0755);
+  target = g_build_filename(dir, base, NULL);
+  for (char i = '2'; g_file_test(target, G_FILE_TEST_EXISTS) && i <= '9'; i++) {
+    size_t k = len < lim ? len : lim - 1;
+    base[k] = i;
+    base[k + 1] = '\0';
     g_free(target);
+    target = g_build_filename(dir, base, NULL);
+  }
+  g_free(dir);
+  if (g_file_test(target, G_FILE_TEST_EXISTS)) {
+    g_free(target);
+    return NULL;
+  }
+  return target;
+}
+
+static int move_tree(const char *from, const char *to) {
+  char *argv[] = {"cp", "-a", (char *)from, (char *)to, NULL};
+  int st = 1;
+  if (rename(from, to) == 0)
+    return 1;
+  return g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
+                      NULL, &st, NULL) &&
+         g_spawn_check_wait_status(st, NULL);
+}
+
+static int unpack(const char *file, const char *into) {
+  char *argv[] = {"bsdtar", "-xf", (char *)file, "-C", (char *)into, NULL};
+  int st = 1;
+  g_mkdir_with_parents(into, 0700);
+  return g_spawn_sync(NULL, argv, NULL,
+                      G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
+                          G_SPAWN_STDERR_TO_DEV_NULL,
+                      NULL, NULL, NULL, NULL, &st, NULL) &&
+         g_spawn_check_wait_status(st, NULL);
+}
+
+static char *root_installer(const char *dir) {
+  static const char *dos_installers[] = {"install.exe", "install.bat",
+                                         "install.com", "setup.exe",
+                                         "setup.bat",   "setup.com"};
+  static const char *win_installers[] = {"setup.exe", "install.exe"};
+  const char *const *names = is_windows(plat) ? win_installers : dos_installers;
+  size_t count = is_windows(plat) ? G_N_ELEMENTS(win_installers)
+                                  : G_N_ELEMENTS(dos_installers);
+  GDir *d = g_dir_open(dir, 0, NULL);
+  char *found = NULL;
+  const char *n;
+  while (d && !found && (n = g_dir_read_name(d)))
+    for (size_t i = 0; i < count && !found; i++)
+      if (!g_ascii_strcasecmp(n, names[i])) {
+        char *p = g_build_filename(dir, n, NULL);
+        if (!ext_in(p, " exe ") ||
+            pe_header_ok(p, is_windows(plat) ? win_kind() : 0))
+          found = p;
+        else
+          g_free(p);
+      }
+  if (d)
+    g_dir_close(d);
+  return found;
+}
+
+static char *disc_program(const char *disc, const char *work, const char *game,
+                          const char *query) {
+  char *cd, *best = NULL, *rel = NULL;
+  int rank = 0, depth = 0;
+  if (!ext_in(disc, " iso "))
+    return NULL;
+  cd = g_build_filename(work, "cd", NULL);
+  if (unpack(disc, cd)) {
+    dos_scan(cd, 0, game, query, &best, &rank, &depth);
+    if (!best)
+      best = root_installer(cd);
+    if (best)
+      rel = g_strdup(best + strlen(cd) + 1);
+  }
+  g_free(best);
+  g_free(cd);
+  return rel;
+}
+
+static char *install_dos_disc(const char *disc, const char *work,
+                              const char *game, const char *query,
+                              gboolean whole_dir) {
+  char *target = dos_target(game, query), *prog, *dest = NULL, *name, *from,
+       *moved;
+  if (!target)
+    return NULL;
+  prog = disc_program(disc, work, game, query);
+  name = g_strdup(ext_in(disc, " cue ") ? "CD.CUE" : "CD.ISO");
+  if (whole_dir) {
+    from = g_path_get_dirname(disc);
+    if (move_tree(from, target)) {
+      char *base = g_path_get_basename(disc);
+      char *old = g_build_filename(target, base, NULL);
+      moved = g_build_filename(target, name, NULL);
+      if (rename(old, moved) == 0)
+        dest = write_play_bat(target, name, 'd', prog);
+      g_free(moved);
+      g_free(old);
+      g_free(base);
+    }
+    g_free(from);
+  } else if (g_mkdir_with_parents(target, 0755) == 0) {
+    moved = g_build_filename(target, name, NULL);
+    if (move_file(disc, moved))
+      dest = write_play_bat(target, name, 'd', prog);
+    g_free(moved);
+  }
+  g_free(name);
+  g_free(prog);
+  g_free(target);
+  return dest;
+}
+
+static char *install_dos(const char *extract, const char *game,
+                         const char *query, const char *disc) {
+  GDir *d = g_dir_open(extract, 0, NULL);
+  char *root = g_strdup(extract), *best = NULL, *target, *dest = NULL;
+  const char *n;
+  int count = 0, rank = 0, depth = 0;
+  if (d) {
+    char *only = NULL;
+    while ((n = g_dir_read_name(d))) {
+      count++;
+      g_free(only);
+      only = g_build_filename(extract, n, NULL);
+    }
+    g_dir_close(d);
+    if (count == 1 && g_file_test(only, G_FILE_TEST_IS_DIR) &&
+        !g_file_test(only, G_FILE_TEST_IS_SYMLINK)) {
+      g_free(root);
+      root = only;
+    } else {
+      g_free(only);
+    }
+  }
+  dos_scan(root, 0, game, query, &best, &rank, &depth);
+  if (!best && is_windows(plat))
+    best = root_installer(root);
+  if (!best || !(target = dos_target(game, query))) {
     g_free(best);
     g_free(root);
-    return dest;
+    return NULL;
+  }
+  if (move_tree(root, target)) {
+    if (disc && g_str_has_prefix(disc, root) && disc[strlen(root)] == '/')
+      dest = write_play_bat(target, disc + strlen(root) + 1, 'c',
+                            best + strlen(root) + 1);
+    else
+      dest = g_strconcat(target, best + strlen(root), NULL);
+  }
+  g_free(target);
+  g_free(best);
+  g_free(root);
+  return dest;
 }
 
-static char* install(const char* query, Candidate* c, const char* work)
-{
-    char *name = c->name ? g_strdup(c->name) : url_filename(c->url), *file, *extract, *url;
-    char *rom = NULL, *dest = NULL;
-    Sink s = { NULL, NULL, 0, 0 };
-    int ok;
-    if (!name || !name[0] || !strcmp(name, "/")) {
-        g_free(name);
-        name = c->direct ? g_strdup_printf("game.%.*s", (int)strcspn(plat->exts + 1, " "), plat->exts + 1)
-                         : g_strdup("game.zip");
-    }
-    file = g_build_filename(work, name, NULL);
-    url = c->page ? itch_resolve(c) : g_strdup(c->url);
-    if (!url) {
-        g_free(name);
-        g_free(file);
-        return NULL;
-    }
-    {
-        curl_off_t size = remote_size(url);
-        if (size > (curl_off_t)plat->max) {
-            status("Skipping %s: %lld MB is too large for %s", name, (long long)(size / MB), plat->name);
-            g_free(url);
-            g_free(name);
-            g_free(file);
-            return NULL;
-        }
-    }
-    s.max = plat->max;
-    s.fp = fopen(file, "wb");
-    if (!s.fp) {
-        g_free(url);
-        g_free(name);
-        g_free(file);
-        return NULL;
-    }
-    status("Downloading %s", name);
-    ok = fetch_limited(url, &s, (curl_off_t)plat->max);
-    g_free(url);
-    fclose(s.fp);
-    if (!ok || looks_like_html(file)) {
-        unlink(file);
-        g_free(name);
-        g_free(file);
-        return NULL;
-    }
-    if (c->direct && !strcmp(plat->dir, "dos") && ext_in(file, " iso ") && iso_ok(file)) {
-        char* game = stem(c->name ? c->name : name);
-        status("Setting up the %s disc image", name);
-        dest = install_dos_disc(file, work, game, query, FALSE);
-        g_free(game);
-    } else if (c->direct && !is_archive(file)) {
-        rom = rom_ok(file) ? g_strdup(file) : NULL;
-    } else {
-        extract = g_build_filename(work, "x", NULL);
-        status("Extracting %s", name);
-        if (unpack(file, extract)) {
-            int had_disc = 0;
-            if (!strcmp(plat->dir, "dos") || is_windows(plat)) {
-                char *game = stem(c->name ? c->name : name), *disc = find_disc(extract, 0);
-                had_disc = disc != NULL;
-                if (!strcmp(plat->dir, "dos")) {
-                    dest = install_dos(extract, game, query, disc);
-                    if (!dest && disc)
-                        dest = install_dos_disc(disc, work, game, query, TRUE);
-                } else {
-                    dest = install_dos(extract, game, query, NULL);
-                    if (!dest && disc && ext_in(disc, " iso ")) {
-                        char* inner = g_build_filename(work, "iso", NULL);
-                        status("Extracting the disc image in %s", name);
-                        if (unpack(disc, inner))
-                            dest = install_dos(inner, game, query, NULL);
-                        g_free(inner);
-                    }
-                }
-                g_free(disc);
-                g_free(game);
-            }
-            if (!dest && !had_disc)
-                rom = find_rom_in(extract, query);
-        }
-        g_free(extract);
-    }
-    if (rom) {
-        char *dir = rom_dir(), *base;
-        if (c->name) {
-            char* st = stem(c->name);
-            const char* dot = strrchr(rom, '.');
-            base = g_strconcat(st, dot ? dot : "", NULL);
-            g_free(st);
-        } else {
-            base = g_path_get_basename(rom);
-        }
-        g_mkdir_with_parents(dir, 0755);
-        dest = g_build_filename(dir, base, NULL);
-        if (!move_file(rom, dest)) {
-            g_free(dest);
-            dest = NULL;
-        }
-        g_free(dir);
-        g_free(base);
-        g_free(rom);
-    }
+static char *install(const char *query, Candidate *c, const char *work) {
+  char *name = c->name ? g_strdup(c->name) : url_filename(c->url), *file,
+       *extract, *url;
+  char *rom = NULL, *dest = NULL;
+  Sink s = {NULL, NULL, 0, 0};
+  int ok;
+  if (!name || !name[0] || !strcmp(name, "/")) {
+    g_free(name);
+    name = c->direct
+               ? g_strdup_printf("game.%.*s", (int)strcspn(plat->exts + 1, " "),
+                                 plat->exts + 1)
+               : g_strdup("game.zip");
+  }
+  file = g_build_filename(work, name, NULL);
+  url = c->page ? itch_resolve(c) : g_strdup(c->url);
+  if (!url) {
     g_free(name);
     g_free(file);
-    return dest;
-}
-
-static GPtrArray* itch_search(const char* query)
-{
-    GPtrArray* results = g_ptr_array_new_with_free_func(g_free);
-    char* esc = g_uri_escape_string(query, NULL, FALSE);
-    char* url = g_strdup_printf("https://itch.io/search?q=%s", esc);
-    GString* page;
-    status("Searching itch.io for \"%s\"", query);
-    page = fetch_page(url, NULL, NULL);
-    if (page) {
-        GRegex* re = g_regex_new("<a\\s[^>]*\\bclass=\"title game_link\"[^>]*>", 0, 0, NULL);
-        GRegex* hre = g_regex_new("\\bhref=\"([^\"]+)\"", 0, 0, NULL);
-        GMatchInfo *mi, *hi;
-        g_regex_match(re, page->str, 0, &mi);
-        while (g_match_info_matches(mi) && results->len < MAX_RESULTS) {
-            char* tag = g_match_info_fetch(mi, 0);
-            if (g_regex_match(hre, tag, 0, &hi)) {
-                char* href = g_match_info_fetch(hi, 1);
-                g_ptr_array_add(results, html_unescape(href));
-                g_free(href);
-            }
-            g_match_info_free(hi);
-            g_free(tag);
-            g_match_info_next(mi, NULL);
-        }
-        g_match_info_free(mi);
-        g_regex_unref(hre);
-        g_regex_unref(re);
-        g_string_free(page, TRUE);
+    return NULL;
+  }
+  {
+    curl_off_t size = remote_size(url);
+    if (size > (curl_off_t)plat->max) {
+      status("Skipping %s: %lld MB is too large for %s", name,
+             (long long)(size / MB), plat->name);
+      g_free(url);
+      g_free(name);
+      g_free(file);
+      return NULL;
     }
+  }
+  s.max = plat->max;
+  s.fp = fopen(file, "wb");
+  if (!s.fp) {
     g_free(url);
-    g_free(esc);
-    return results;
+    g_free(name);
+    g_free(file);
+    return NULL;
+  }
+  status("Downloading %s", name);
+  ok = fetch_limited(url, &s, (curl_off_t)plat->max);
+  g_free(url);
+  fclose(s.fp);
+  if (!ok || looks_like_html(file)) {
+    unlink(file);
+    g_free(name);
+    g_free(file);
+    return NULL;
+  }
+  if (c->direct && !strcmp(plat->dir, "dos") && ext_in(file, " iso ") &&
+      iso_ok(file)) {
+    char *game = stem(c->name ? c->name : name);
+    status("Setting up the %s disc image", name);
+    dest = install_dos_disc(file, work, game, query, FALSE);
+    g_free(game);
+  } else if (c->direct && !is_archive(file)) {
+    rom = rom_ok(file) ? g_strdup(file) : NULL;
+  } else {
+    extract = g_build_filename(work, "x", NULL);
+    status("Extracting %s", name);
+    if (unpack(file, extract)) {
+      int had_disc = 0;
+      if (!strcmp(plat->dir, "dos") || is_windows(plat)) {
+        char *game = stem(c->name ? c->name : name),
+             *disc = find_disc(extract, 0);
+        had_disc = disc != NULL;
+        if (!strcmp(plat->dir, "dos")) {
+          dest = install_dos(extract, game, query, disc);
+          if (!dest && disc)
+            dest = install_dos_disc(disc, work, game, query, TRUE);
+        } else {
+          dest = install_dos(extract, game, query, NULL);
+          if (!dest && disc && ext_in(disc, " iso ")) {
+            char *inner = g_build_filename(work, "iso", NULL);
+            status("Extracting the disc image in %s", name);
+            if (unpack(disc, inner))
+              dest = install_dos(inner, game, query, NULL);
+            g_free(inner);
+          }
+        }
+        g_free(disc);
+        g_free(game);
+      }
+      if (!dest && !had_disc)
+        rom = find_rom_in(extract, query);
+    }
+    g_free(extract);
+  }
+  if (rom) {
+    char *dir = rom_dir(), *base;
+    if (c->name) {
+      char *st = stem(c->name);
+      const char *dot = strrchr(rom, '.');
+      base = g_strconcat(st, dot ? dot : "", NULL);
+      g_free(st);
+    } else {
+      base = g_path_get_basename(rom);
+    }
+    g_mkdir_with_parents(dir, 0755);
+    dest = g_build_filename(dir, base, NULL);
+    if (!move_file(rom, dest)) {
+      g_free(dest);
+      dest = NULL;
+    }
+    g_free(dir);
+    g_free(base);
+    g_free(rom);
+  }
+  g_free(name);
+  g_free(file);
+  return dest;
 }
 
-static void prefer_floppies(GPtrArray* cands)
-{
-    static const char* bulky[] = { "all", "editions", "collection", "compilation", "anthology", "complete", "pack", "bundle", "cd", "dvd" };
-    for (guint i = 0; i < cands->len; i++) {
-        Candidate* c = cands->pdata[i];
-        char *name = c->name ? g_strdup(c->name) : url_filename(c->url), *low = name ? g_ascii_strdown(name, -1) : NULL;
-        if (low) {
-            char** words = g_regex_split_simple("[^a-z0-9]+", low, 0, 0);
-            if (ext_in(low, " iso img bin cue mdf nrg ccd "))
-                c->score -= 300;
-            for (int w = 0; words[w]; w++)
-                for (size_t b = 0; b < G_N_ELEMENTS(bulky); b++)
-                    if (!strcmp(words[w], bulky[b]))
-                        c->score -= 100;
-            g_strfreev(words);
-        }
-        g_free(low);
-        g_free(name);
+static GPtrArray *itch_search(const char *query) {
+  GPtrArray *results = g_ptr_array_new_with_free_func(g_free);
+  char *esc = g_uri_escape_string(query, NULL, FALSE);
+  char *url = g_strdup_printf("https://itch.io/search?q=%s", esc);
+  GString *page;
+  status("Searching itch.io for \"%s\"", query);
+  page = fetch_page(url, NULL, NULL);
+  if (page) {
+    GRegex *re =
+        g_regex_new("<a\\s[^>]*\\bclass=\"title game_link\"[^>]*>", 0, 0, NULL);
+    GRegex *hre = g_regex_new("\\bhref=\"([^\"]+)\"", 0, 0, NULL);
+    GMatchInfo *mi, *hi;
+    g_regex_match(re, page->str, 0, &mi);
+    while (g_match_info_matches(mi) && results->len < MAX_RESULTS) {
+      char *tag = g_match_info_fetch(mi, 0);
+      if (g_regex_match(hre, tag, 0, &hi)) {
+        char *href = g_match_info_fetch(hi, 1);
+        g_ptr_array_add(results, html_unescape(href));
+        g_free(href);
+      }
+      g_match_info_free(hi);
+      g_free(tag);
+      g_match_info_next(mi, NULL);
     }
-    g_ptr_array_sort(cands, cand_cmp);
-    for (guint i = 0; i < cands->len && i < 8; i++) {
-        Candidate* c = cands->pdata[i];
-        if (c->page)
-            continue;
-        curl_off_t size = remote_size(c->url);
-        if (size <= 0)
-            continue;
-        if (size <= 3 * MB)
-            c->score += 300;
-        else if (size <= 16 * MB)
-            c->score += 100;
-        else if (size > 200 * MB)
-            c->score -= 200;
-    }
+    g_match_info_free(mi);
+    g_regex_unref(hre);
+    g_regex_unref(re);
+    g_string_free(page, TRUE);
+  }
+  g_free(url);
+  g_free(esc);
+  return results;
 }
 
-static char* try_candidates(GPtrArray* cands, const char* query)
-{
-    char *rom = NULL, *cdir = cache_dir(), *work;
-    if (!strcmp(plat->dir, "dos"))
-        prefer_floppies(cands);
-    g_ptr_array_sort(cands, cand_cmp);
-    g_mkdir_with_parents(cdir, 0755);
-    for (guint i = 0; i < cands->len && !rom; i++) {
-        work = g_build_filename(cdir, "work-XXXXXX", NULL);
-        if (g_mkdtemp(work)) {
-            rom = install(query, cands->pdata[i], work);
-            remove_tree(work);
-        }
-        g_free(work);
+static void prefer_floppies(GPtrArray *cands) {
+  static const char *bulky[] = {
+      "all",      "editions", "collection", "compilation", "anthology",
+      "complete", "pack",     "bundle",     "cd",          "dvd"};
+  for (guint i = 0; i < cands->len; i++) {
+    Candidate *c = cands->pdata[i];
+    char *name = c->name ? g_strdup(c->name) : url_filename(c->url),
+         *low = name ? g_ascii_strdown(name, -1) : NULL;
+    if (low) {
+      char **words = g_regex_split_simple("[^a-z0-9]+", low, 0, 0);
+      if (ext_in(low, " iso img bin cue mdf nrg ccd "))
+        c->score -= 300;
+      for (int w = 0; words[w]; w++)
+        for (size_t b = 0; b < G_N_ELEMENTS(bulky); b++)
+          if (!strcmp(words[w], bulky[b]))
+            c->score -= 100;
+      g_strfreev(words);
     }
-    g_free(cdir);
-    return rom;
+    g_free(low);
+    g_free(name);
+  }
+  g_ptr_array_sort(cands, cand_cmp);
+  for (guint i = 0; i < cands->len && i < 8; i++) {
+    Candidate *c = cands->pdata[i];
+    if (c->page)
+      continue;
+    curl_off_t size = remote_size(c->url);
+    if (size <= 0)
+      continue;
+    if (size <= 3 * MB)
+      c->score += 300;
+    else if (size <= 16 * MB)
+      c->score += 100;
+    else if (size > 200 * MB)
+      c->score -= 200;
+  }
+}
+
+static char *try_candidates(GPtrArray *cands, const char *query) {
+  char *rom = NULL, *cdir = cache_dir(), *work;
+  if (!strcmp(plat->dir, "dos"))
+    prefer_floppies(cands);
+  g_ptr_array_sort(cands, cand_cmp);
+  g_mkdir_with_parents(cdir, 0755);
+  for (guint i = 0; i < cands->len && !rom; i++) {
+    work = g_build_filename(cdir, "work-XXXXXX", NULL);
+    if (g_mkdtemp(work)) {
+      rom = install(query, cands->pdata[i], work);
+      remove_tree(work);
+    }
+    g_free(work);
+  }
+  g_free(cdir);
+  return rom;
 }
 
 #define CHIP8_ARCHIVE "https://johnearnest.github.io/chip8Archive/"
 
-static void chip8_archive(GPtrArray* cands, const char* query)
-{
-    GString* js;
-    const char* p;
-    char* id = NULL;
-    int depth = 0;
-    status("Searching the CHIP-8 Archive for \"%s\"", query);
-    js = fetch_page(CHIP8_ARCHIVE "programs.json", NULL, NULL);
-    if (!js)
-        return;
-    p = js->str;
-    while (*p) {
-        if (*p == '{' || *p == '[') {
-            depth++;
-            p++;
-        } else if (*p == '}' || *p == ']') {
-            depth--;
-            p++;
-        } else if (*p == '"') {
-            char* str = json_string(&p);
-            const char* q = p;
-            while (isspace((unsigned char)*q))
-                q++;
-            if (*q == ':' && depth == 1) {
-                g_free(id);
-                id = str;
-                str = NULL;
-            } else if (*q == ':' && depth == 2 && id && !strcmp(str, "title")) {
-                q++;
-                while (isspace((unsigned char)*q))
-                    q++;
-                if (*q == '"') {
-                    char* title = json_string(&q);
-                    int score = MAX(match_score(query, title), match_score(query, id));
-                    p = q;
-                    if (score > 0) {
-                        Candidate* c = g_new0(Candidate, 1);
-                        c->url = g_strdup_printf(CHIP8_ARCHIVE "roms/%s.ch8", id);
-                        c->name = g_strdup_printf("%s.ch8", id);
-                        c->direct = 1;
-                        c->score = score + 50;
-                        g_ptr_array_add(cands, c);
-                    }
-                    g_free(title);
-                }
-            }
-            g_free(str);
-        } else {
-            p++;
-        }
-    }
-    g_free(id);
-    g_string_free(js, TRUE);
-}
-
-static const char* hh_after(const char* text, const char* key, const char* limit)
-{
-    const char* p = strstr(text, key);
-    return p && (!limit || p < limit) ? p + strlen(key) : NULL;
-}
-
-static void hh_entry(GPtrArray* cands, const char* obj, const char* end)
-{
-    const char *slug = hh_after(obj, "\"slug\": \"", end), *base = hh_after(obj, "\"basepath\": \"", end);
-    const char *files = hh_after(obj, "\"files\": [", end), *files_end = files ? strchr(files, ']') : NULL;
-    char *slug_s, *base_s;
-    if (!slug || !base || !files_end || files_end > end)
-        return;
-    slug_s = g_strndup(slug, strcspn(slug, "\""));
-    base_s = g_strndup(base, strcspn(base, "\""));
-    for (const char* f = files; (f = hh_after(f, "\"filename\": \"", files_end)) != NULL;) {
-        char* name = g_strndup(f, strcspn(f, "\""));
-        if (ext_in(name, plat->exts) && !strchr(name, '/') && !strstr(name, "..") && !strchr(slug_s, '/') && !strchr(base_s, '/')) {
-            Candidate* c = g_new0(Candidate, 1);
-            c->url = g_strdup_printf("https://hh3.gbdev.io/static/%s/entries/%s/%s", base_s, slug_s, name);
-            c->score = 1000;
+static void chip8_archive(GPtrArray *cands, const char *query) {
+  GString *js;
+  const char *p;
+  char *id = NULL;
+  int depth = 0;
+  status("Searching the CHIP-8 Archive for \"%s\"", query);
+  js = fetch_page(CHIP8_ARCHIVE "programs.json", NULL, NULL);
+  if (!js)
+    return;
+  p = js->str;
+  while (*p) {
+    if (*p == '{' || *p == '[') {
+      depth++;
+      p++;
+    } else if (*p == '}' || *p == ']') {
+      depth--;
+      p++;
+    } else if (*p == '"') {
+      char *str = json_string(&p);
+      const char *q = p;
+      while (isspace((unsigned char)*q))
+        q++;
+      if (*q == ':' && depth == 1) {
+        g_free(id);
+        id = str;
+        str = NULL;
+      } else if (*q == ':' && depth == 2 && id && !strcmp(str, "title")) {
+        q++;
+        while (isspace((unsigned char)*q))
+          q++;
+        if (*q == '"') {
+          char *title = json_string(&q);
+          int score = MAX(match_score(query, title), match_score(query, id));
+          p = q;
+          if (score > 0) {
+            Candidate *c = g_new0(Candidate, 1);
+            c->url = g_strdup_printf(CHIP8_ARCHIVE "roms/%s.ch8", id);
+            c->name = g_strdup_printf("%s.ch8", id);
             c->direct = 1;
+            c->score = score + 50;
             g_ptr_array_add(cands, c);
+          }
+          g_free(title);
         }
-        g_free(name);
+      }
+      g_free(str);
+    } else {
+      p++;
     }
-    g_free(slug_s);
-    g_free(base_s);
+  }
+  g_free(id);
+  g_string_free(js, TRUE);
 }
 
-static void hh_search(GPtrArray* cands, const char* query)
-{
-    char* esc = g_uri_escape_string(query, NULL, FALSE);
-    char* url = g_strdup_printf("https://hh3.gbdev.io/api/search?q=%s&platform=%s", esc, !strcmp(plat->dir, "gba") ? "GBA" : "NES");
-    GString* page;
-    status("Searching Homebrew Hub for a %s game named \"%s\"", plat->name, query);
-    page = fetch_page(url, NULL, NULL);
-    if (page) {
-        const char* p = strstr(page->str, "\"entries\"");
-        p = p ? strchr(p, '[') : NULL;
-        while (p && *p && *p != ']') {
-            const char* obj = strchr(p, '{');
-            const char* q;
-            int depth = 0, in_str = 0;
-            if (!obj)
-                break;
-            for (q = obj; *q; q++) {
-                if (in_str) {
-                    if (*q == '\\' && q[1])
-                        q++;
-                    else if (*q == '"')
-                        in_str = 0;
-                } else if (*q == '"') {
-                    in_str = 1;
-                } else if (*q == '{') {
-                    depth++;
-                } else if (*q == '}' && --depth == 0) {
-                    break;
-                }
-            }
-            if (!*q)
-                break;
-            hh_entry(cands, obj, q);
-            p = q + 1;
-            while (*p == ',' || *p == ' ' || *p == '\n')
-                p++;
+static const char *hh_after(const char *text, const char *key,
+                            const char *limit) {
+  const char *p = strstr(text, key);
+  return p && (!limit || p < limit) ? p + strlen(key) : NULL;
+}
+
+static void hh_entry(GPtrArray *cands, const char *obj, const char *end) {
+  const char *slug = hh_after(obj, "\"slug\": \"", end),
+             *base = hh_after(obj, "\"basepath\": \"", end);
+  const char *files = hh_after(obj, "\"files\": [", end),
+             *files_end = files ? strchr(files, ']') : NULL;
+  char *slug_s, *base_s;
+  if (!slug || !base || !files_end || files_end > end)
+    return;
+  slug_s = g_strndup(slug, strcspn(slug, "\""));
+  base_s = g_strndup(base, strcspn(base, "\""));
+  for (const char *f = files;
+       (f = hh_after(f, "\"filename\": \"", files_end)) != NULL;) {
+    char *name = g_strndup(f, strcspn(f, "\""));
+    if (ext_in(name, plat->exts) && !strchr(name, '/') && !strstr(name, "..") &&
+        !strchr(slug_s, '/') && !strchr(base_s, '/')) {
+      Candidate *c = g_new0(Candidate, 1);
+      c->url = g_strdup_printf("https://hh3.gbdev.io/static/%s/entries/%s/%s",
+                               base_s, slug_s, name);
+      c->score = 1000;
+      c->direct = 1;
+      g_ptr_array_add(cands, c);
+    }
+    g_free(name);
+  }
+  g_free(slug_s);
+  g_free(base_s);
+}
+
+static void hh_search(GPtrArray *cands, const char *query) {
+  char *esc = g_uri_escape_string(query, NULL, FALSE);
+  char *url =
+      g_strdup_printf("https://hh3.gbdev.io/api/search?q=%s&platform=%s", esc,
+                      !strcmp(plat->dir, "gba") ? "GBA" : "NES");
+  GString *page;
+  status("Searching Homebrew Hub for a %s game named \"%s\"", plat->name,
+         query);
+  page = fetch_page(url, NULL, NULL);
+  if (page) {
+    const char *p = strstr(page->str, "\"entries\"");
+    p = p ? strchr(p, '[') : NULL;
+    while (p && *p && *p != ']') {
+      const char *obj = strchr(p, '{');
+      const char *q;
+      int depth = 0, in_str = 0;
+      if (!obj)
+        break;
+      for (q = obj; *q; q++) {
+        if (in_str) {
+          if (*q == '\\' && q[1])
+            q++;
+          else if (*q == '"')
+            in_str = 0;
+        } else if (*q == '"') {
+          in_str = 1;
+        } else if (*q == '{') {
+          depth++;
+        } else if (*q == '}' && --depth == 0) {
+          break;
         }
+      }
+      if (!*q)
+        break;
+      hh_entry(cands, obj, q);
+      p = q + 1;
+      while (*p == ',' || *p == ' ' || *p == '\n')
+        p++;
+    }
+    g_string_free(page, TRUE);
+  }
+  g_free(url);
+  g_free(esc);
+}
+
+static int page_match_score(const char *html, const char *url,
+                            const char *query) {
+  const char *t = strstr(html, "<title>"),
+             *te = t ? strstr(t + 7, "</title>") : NULL;
+  int score = match_score(query, url);
+  if (t && te && te > t + 7) {
+    char *title = g_strndup(t + 7, (gsize)(te - (t + 7)));
+    score = MAX(score, match_score(query, title));
+    g_free(title);
+  }
+  return score;
+}
+
+static char *search_platform(const char *query, gboolean ignore_cache,
+                             GPtrArray **itch, GPtrArray **fresh_results) {
+  char *rom = NULL;
+  GPtrArray *cands = g_ptr_array_new_with_free_func(cand_free);
+  GHashTable *seen =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  if (!strcmp(plat->dir, "chip8")) {
+    chip8_archive(cands, query);
+    rom = try_candidates(cands, query);
+    g_ptr_array_set_size(cands, 0);
+  }
+  if (!rom && (!strcmp(plat->dir, "gba") || !strcmp(plat->dir, "nes"))) {
+    hh_search(cands, query);
+    rom = try_candidates(cands, query);
+    g_ptr_array_set_size(cands, 0);
+  }
+  gboolean allow_itch = strcmp(plat->dir, "dos") && !is_windows(plat);
+  if (!rom) {
+    GPtrArray *results = ignore_cache ? NULL : search_cache_load(query);
+    gboolean from_cache = results != NULL;
+    if (!results && !ddg_blocked) {
+      status("Searching DuckDuckGo for a %s game named \"%s\"", plat->name,
+             query);
+      results = ddg_search(query);
+    }
+    if (!results)
+      results = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < results->len; i++) {
+      const char *url = results->pdata[i];
+      char *eff = NULL;
+      GString *page;
+      consider(cands, seen, query, url, 0);
+      if (allow_itch)
+        itch_discover(cands, seen, query, url);
+      status("Looking at %s (%u/%u)", url, i + 1, results->len);
+      page = fetch_page(url, NULL, &eff);
+      if (page) {
+        int pscore = page_match_score(page->str, eff, query);
+        GPtrArray *links = extract_links(page->str, eff);
+        int hops = 0;
+        for (guint j = 0; j < links->len; j++) {
+          const char *link = links->pdata[j];
+          consider(cands, seen, query, link, pscore);
+          if (allow_itch)
+            itch_discover(cands, seen, query, link);
+          if (pscore > 0 && hops < 3 && !strcmp(plat->dir, "dos") &&
+              is_download_hop(eff, link, query) &&
+              !g_hash_table_contains(seen, link)) {
+            char *sub_eff = NULL;
+            GString *sub;
+            g_hash_table_add(seen, g_strdup(link));
+            hops++;
+            sub = fetch_page(link, NULL, &sub_eff);
+            if (sub) {
+              GPtrArray *sub_links = extract_links(sub->str, sub_eff);
+              for (guint k = 0; k < sub_links->len; k++)
+                consider(cands, seen, query, sub_links->pdata[k], pscore);
+              g_ptr_array_free(sub_links, TRUE);
+              g_string_free(sub, TRUE);
+            }
+            g_free(sub_eff);
+          }
+        }
+        g_ptr_array_free(links, TRUE);
         g_string_free(page, TRUE);
+      }
+      g_free(eff);
     }
-    g_free(url);
-    g_free(esc);
-}
-
-static int page_match_score(const char* html, const char* url, const char* query)
-{
-    const char *t = strstr(html, "<title>"), *te = t ? strstr(t + 7, "</title>") : NULL;
-    int score = match_score(query, url);
-    if (t && te && te > t + 7) {
-        char* title = g_strndup(t + 7, (gsize)(te - (t + 7)));
-        score = MAX(score, match_score(query, title));
-        g_free(title);
+    rom = try_candidates(cands, query);
+    if (rom && !from_cache && results->len && fresh_results) {
+      if (*fresh_results)
+        g_ptr_array_free(*fresh_results, TRUE);
+      *fresh_results = results;
+    } else {
+      g_ptr_array_free(results, TRUE);
     }
-    return score;
-}
-
-static char* search_platform(const char* query, gboolean ignore_cache, GPtrArray** itch, GPtrArray** fresh_results)
-{
-    char* rom = NULL;
-    GPtrArray* cands = g_ptr_array_new_with_free_func(cand_free);
-    GHashTable* seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    if (!strcmp(plat->dir, "chip8")) {
-        chip8_archive(cands, query);
-        rom = try_candidates(cands, query);
-        g_ptr_array_set_size(cands, 0);
-    }
-    if (!rom && (!strcmp(plat->dir, "gba") || !strcmp(plat->dir, "nes"))) {
-        hh_search(cands, query);
-        rom = try_candidates(cands, query);
-        g_ptr_array_set_size(cands, 0);
-    }
-    gboolean allow_itch = strcmp(plat->dir, "dos") && !is_windows(plat);
-    if (!rom) {
-        GPtrArray* results = ignore_cache ? NULL : search_cache_load(query);
-        gboolean from_cache = results != NULL;
-        if (!results && !ddg_blocked) {
-            status("Searching DuckDuckGo for a %s game named \"%s\"", plat->name, query);
-            results = ddg_search(query);
-        }
-        if (!results)
-            results = g_ptr_array_new_with_free_func(g_free);
-        for (guint i = 0; i < results->len; i++) {
-            const char* url = results->pdata[i];
-            char* eff = NULL;
-            GString* page;
-            consider(cands, seen, query, url, 0);
-            if (allow_itch)
-                itch_discover(cands, seen, query, url);
-            status("Looking at %s (%u/%u)", url, i + 1, results->len);
-            page = fetch_page(url, NULL, &eff);
-            if (page) {
-                int pscore = page_match_score(page->str, eff, query);
-                GPtrArray* links = extract_links(page->str, eff);
-                int hops = 0;
-                for (guint j = 0; j < links->len; j++) {
-                    const char* link = links->pdata[j];
-                    consider(cands, seen, query, link, pscore);
-                    if (allow_itch)
-                        itch_discover(cands, seen, query, link);
-                    if (pscore > 0 && hops < 3 && !strcmp(plat->dir, "dos") && is_download_hop(eff, link, query)
-                        && !g_hash_table_contains(seen, link)) {
-                        char* sub_eff = NULL;
-                        GString* sub;
-                        g_hash_table_add(seen, g_strdup(link));
-                        hops++;
-                        sub = fetch_page(link, NULL, &sub_eff);
-                        if (sub) {
-                            GPtrArray* sub_links = extract_links(sub->str, sub_eff);
-                            for (guint k = 0; k < sub_links->len; k++)
-                                consider(cands, seen, query, sub_links->pdata[k], pscore);
-                            g_ptr_array_free(sub_links, TRUE);
-                            g_string_free(sub, TRUE);
-                        }
-                        g_free(sub_eff);
-                    }
-                }
-                g_ptr_array_free(links, TRUE);
-                g_string_free(page, TRUE);
-            }
-            g_free(eff);
-        }
-        rom = try_candidates(cands, query);
-        if (rom && !from_cache && results->len && fresh_results) {
-            if (*fresh_results)
-                g_ptr_array_free(*fresh_results, TRUE);
-            *fresh_results = results;
-        } else {
-            g_ptr_array_free(results, TRUE);
-        }
-    }
-    if (!rom && allow_itch) {
-        if (!*itch)
-            *itch = itch_search(query);
-        g_ptr_array_set_size(cands, 0);
-        for (guint i = 0; i < (*itch)->len; i++)
-            itch_discover(cands, seen, query, (*itch)->pdata[i]);
-        rom = try_candidates(cands, query);
-    }
-    g_hash_table_destroy(seen);
-    g_ptr_array_free(cands, TRUE);
-    return rom;
+  }
+  if (!rom && allow_itch) {
+    if (!*itch)
+      *itch = itch_search(query);
+    g_ptr_array_set_size(cands, 0);
+    for (guint i = 0; i < (*itch)->len; i++)
+      itch_discover(cands, seen, query, (*itch)->pdata[i]);
+    rom = try_candidates(cands, query);
+  }
+  g_hash_table_destroy(seen);
+  g_ptr_array_free(cands, TRUE);
+  return rom;
 }
 
 typedef struct {
-    char* query;
-    gboolean run_setup;
-    gboolean ignore_cache;
+  char *query;
+  gboolean run_setup;
+  gboolean ignore_cache;
 } Job;
 
-static gpointer worker(gpointer data)
-{
-    Job* job = data;
-    char *query = job->query, *rom = NULL;
-    gboolean run_setup = job->run_setup;
-    gboolean ignore_cache = job->ignore_cache;
-    const Platform* found = NULL;
-    GPtrArray *itch = NULL, *fresh_results = NULL;
-    g_free(job);
-    if (!ignore_cache)
-        rom = find_cached(query, &found);
-    if (rom) {
-        char* b = g_path_get_basename(rom);
-        plat = found;
-        status("Playing %s (cached)", b);
-        g_free(b);
-        finish(rom, NULL, run_setup, NULL);
-        g_free(query);
-        return NULL;
-    }
-    if (!online()) {
-        status("The system appears to be offline, so \"%s\" can not be searched for", query);
-        finish(NULL, NULL, FALSE, NULL);
-        g_free(query);
-        return NULL;
-    }
-    ddg_blocked = ddg_recently_blocked();
-    host_last = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-    host_limited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    if (headless && !headless_one) {
-        for (size_t i = 0; i < G_N_ELEMENTS(platforms) && !rom; i++) {
-            plat = &platforms[i];
-            if (available(plat))
-                rom = search_platform(query, ignore_cache, &itch, &fresh_results);
-        }
-    } else {
-        rom = search_platform(query, ignore_cache, &itch, &fresh_results);
-    }
-    if (itch)
-        g_ptr_array_free(itch, TRUE);
-    if (rom) {
-        char* b = g_path_get_basename(rom);
-        status("Playing %s (%s)", b, plat->name);
-        g_free(b);
-    } else if (g_hash_table_size(host_limited)) {
-        GList* hosts = g_hash_table_get_keys(host_limited);
-        GString* names = g_string_new(NULL);
-        for (GList* h = hosts; h; h = h->next)
-            g_string_append_printf(names, "%s%s", names->len ? ", " : "", (const char*)h->data);
-        status("No game found for \"%s\" yet: %s %s limiting requests right now, please try again in a minute", query,
-            names->str, hosts->next ? "are" : "is");
-        g_string_free(names, TRUE);
-        g_list_free(hosts);
-    } else if (ddg_blocked) {
-        status("No game found on itch.io for \"%s\", and DuckDuckGo is limiting searches right now", query);
-    } else if (headless) {
-        status("No game found for \"%s\"", query);
-    } else {
-        status("No %s game found for \"%s\"", plat->name, query);
-    }
-    g_hash_table_destroy(host_limited);
-    g_hash_table_destroy(host_last);
-    host_limited = host_last = NULL;
-    finish(rom, query, run_setup, fresh_results);
+static gpointer worker(gpointer data) {
+  Job *job = data;
+  char *query = job->query, *rom = NULL;
+  gboolean run_setup = job->run_setup;
+  gboolean ignore_cache = job->ignore_cache;
+  const Platform *found = NULL;
+  GPtrArray *itch = NULL, *fresh_results = NULL;
+  g_free(job);
+  if (!ignore_cache)
+    rom = find_cached(query, &found);
+  if (rom) {
+    char *b = g_path_get_basename(rom);
+    plat = found;
+    status("Playing %s (cached)", b);
+    g_free(b);
+    finish(rom, NULL, run_setup, NULL);
     g_free(query);
     return NULL;
-}
-
-static void on_play(GtkWidget* w, gpointer data)
-{
-    const char* q = gtk_editable_get_text(GTK_EDITABLE(entry));
-    char* trimmed;
-    Job* job;
-    (void)w;
-    (void)data;
-    if (busy)
-        return;
-    trimmed = g_strstrip(g_strdup(q ? q : ""));
-    if (!*trimmed) {
-        gtk_label_set_text(GTK_LABEL(statuslbl), "Type the name of a game first");
-        g_free(trimmed);
-        return;
+  }
+  if (!online()) {
+    status(
+        "The system appears to be offline, so \"%s\" can not be searched for",
+        query);
+    finish(NULL, NULL, FALSE, NULL);
+    g_free(query);
+    return NULL;
+  }
+  ddg_blocked = ddg_recently_blocked();
+  host_last = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+  host_limited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  if (headless && !headless_one) {
+    for (size_t i = 0; i < G_N_ELEMENTS(platforms) && !rom; i++) {
+      plat = &platforms[i];
+      if (available(plat))
+        rom = search_platform(query, ignore_cache, &itch, &fresh_results);
     }
-    job = g_new0(Job, 1);
-    job->query = trimmed;
-    job->run_setup = !strcmp(plat->dir, "dos") && setup_check
-        && gtk_check_button_get_active(GTK_CHECK_BUTTON(setup_check));
-    turbo_on = !turbo_check || gtk_check_button_get_active(GTK_CHECK_BUTTON(turbo_check));
-    job->ignore_cache = ignore_cache_check
-        && gtk_check_button_get_active(GTK_CHECK_BUTTON(ignore_cache_check));
-    busy = TRUE;
-    set_controls(FALSE);
-    g_thread_unref(g_thread_new("tinyhat-play", worker, job));
+  } else {
+    rom = search_platform(query, ignore_cache, &itch, &fresh_results);
+  }
+  if (itch)
+    g_ptr_array_free(itch, TRUE);
+  if (rom) {
+    char *b = g_path_get_basename(rom);
+    status("Playing %s (%s)", b, plat->name);
+    g_free(b);
+  } else if (g_hash_table_size(host_limited)) {
+    GList *hosts = g_hash_table_get_keys(host_limited);
+    GString *names = g_string_new(NULL);
+    for (GList *h = hosts; h; h = h->next)
+      g_string_append_printf(names, "%s%s", names->len ? ", " : "",
+                             (const char *)h->data);
+    status("No game found for \"%s\" yet: %s %s limiting requests right now, "
+           "please try again in a minute",
+           query, names->str, hosts->next ? "are" : "is");
+    g_string_free(names, TRUE);
+    g_list_free(hosts);
+  } else if (ddg_blocked) {
+    status("No game found on itch.io for \"%s\", and DuckDuckGo is limiting "
+           "searches right now",
+           query);
+  } else if (headless) {
+    status("No game found for \"%s\"", query);
+  } else {
+    status("No %s game found for \"%s\"", plat->name, query);
+  }
+  g_hash_table_destroy(host_limited);
+  g_hash_table_destroy(host_last);
+  host_limited = host_last = NULL;
+  finish(rom, query, run_setup, fresh_results);
+  g_free(query);
+  return NULL;
 }
 
-static void on_platform_toggled(GtkCheckButton* b, gpointer data)
-{
-    if (gtk_check_button_get_active(b)) {
-        plat = data;
-        if (setup_check)
-            gtk_widget_set_visible(setup_check, !strcmp(plat->dir, "dos"));
-        if (turbo_check)
-            gtk_widget_set_visible(turbo_check, !strcmp(plat->dir, "dos"));
-    }
+static void on_play(GtkWidget *w, gpointer data) {
+  const char *q = gtk_editable_get_text(GTK_EDITABLE(entry));
+  char *trimmed;
+  Job *job;
+  (void)w;
+  (void)data;
+  if (busy)
+    return;
+  trimmed = g_strstrip(g_strdup(q ? q : ""));
+  if (!*trimmed) {
+    gtk_label_set_text(GTK_LABEL(statuslbl), "Type the name of a game first");
+    g_free(trimmed);
+    return;
+  }
+  job = g_new0(Job, 1);
+  job->query = trimmed;
+  job->run_setup = !strcmp(plat->dir, "dos") && setup_check &&
+                   gtk_check_button_get_active(GTK_CHECK_BUTTON(setup_check));
+  turbo_on = !turbo_check ||
+             gtk_check_button_get_active(GTK_CHECK_BUTTON(turbo_check));
+  job->ignore_cache =
+      ignore_cache_check &&
+      gtk_check_button_get_active(GTK_CHECK_BUTTON(ignore_cache_check));
+  busy = TRUE;
+  set_controls(FALSE);
+  g_thread_unref(g_thread_new("tinyhat-play", worker, job));
 }
 
-static gboolean on_key(GtkEventControllerKey* c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
-{
-    (void)c;
-    (void)keycode;
-    (void)state;
-    (void)data;
-    if (keyval != GDK_KEY_Escape)
-        return FALSE;
-    close_window(GTK_WINDOW(win));
-    return TRUE;
+static void on_platform_toggled(GtkCheckButton *b, gpointer data) {
+  if (gtk_check_button_get_active(b)) {
+    plat = data;
+    if (setup_check)
+      gtk_widget_set_visible(setup_check, !strcmp(plat->dir, "dos"));
+    if (turbo_check)
+      gtk_widget_set_visible(turbo_check, !strcmp(plat->dir, "dos"));
+  }
 }
 
-static void on_destroy(GtkWidget* w, gpointer loop)
-{
-    (void)w;
-    g_main_loop_quit(loop);
+static gboolean on_key(GtkEventControllerKey *c, guint keyval, guint keycode,
+                       GdkModifierType state, gpointer data) {
+  (void)c;
+  (void)keycode;
+  (void)state;
+  (void)data;
+  if (keyval != GDK_KEY_Escape)
+    return FALSE;
+  close_window(GTK_WINDOW(win));
+  return TRUE;
+}
+
+static void on_destroy(GtkWidget *w, gpointer loop) {
+  (void)w;
+  g_main_loop_quit(loop);
 }
 
 static int choose_status = 1;
 
-static void choose_activated(GtkListBox* box, GtkListBoxRow* row, gpointer loop)
-{
-    (void)box;
-    puts(g_object_get_data(G_OBJECT(row), "line"));
-    choose_status = 0;
-    g_main_loop_quit(loop);
+static void choose_activated(GtkListBox *box, GtkListBoxRow *row,
+                             gpointer loop) {
+  (void)box;
+  puts(g_object_get_data(G_OBJECT(row), "line"));
+  choose_status = 0;
+  g_main_loop_quit(loop);
 }
 
-static gboolean choose_filter(GtkListBoxRow* row, gpointer entry)
-{
-    const char* text = gtk_editable_get_text(GTK_EDITABLE(entry));
-    char *hay, *needle;
-    gboolean ok;
-    if (!*text)
-        return TRUE;
-    hay = g_utf8_casefold(g_object_get_data(G_OBJECT(row), "line"), -1);
-    needle = g_utf8_casefold(text, -1);
-    ok = strstr(hay, needle) != NULL;
-    g_free(hay);
-    g_free(needle);
-    return ok;
-}
-
-static void choose_search_changed(GtkSearchEntry* entry, gpointer list)
-{
-    (void)entry;
-    gtk_list_box_invalidate_filter(GTK_LIST_BOX(list));
-}
-
-static void choose_search_activate(GtkSearchEntry* entry, gpointer list)
-{
-    (void)entry;
-    for (int i = 0;; i++) {
-        GtkListBoxRow* row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), i);
-        if (!row)
-            return;
-        if (gtk_widget_get_child_visible(GTK_WIDGET(row))) {
-            g_signal_emit_by_name(list, "row-activated", row);
-            return;
-        }
-    }
-}
-
-static gboolean choose_key(GtkEventControllerKey* c, guint keyval, guint keycode, GdkModifierType state, gpointer loop)
-{
-    (void)c;
-    (void)keycode;
-    (void)state;
-    if (keyval != GDK_KEY_Escape)
-        return FALSE;
-    g_main_loop_quit(loop);
+static gboolean choose_filter(GtkListBoxRow *row, gpointer entry) {
+  const char *text = gtk_editable_get_text(GTK_EDITABLE(entry));
+  char *hay, *needle;
+  gboolean ok;
+  if (!*text)
     return TRUE;
+  hay = g_utf8_casefold(g_object_get_data(G_OBJECT(row), "line"), -1);
+  needle = g_utf8_casefold(text, -1);
+  ok = strstr(hay, needle) != NULL;
+  g_free(hay);
+  g_free(needle);
+  return ok;
 }
 
-static int choose(const char* title)
-{
-    GMainLoop* loop;
-    GtkWidget *w, *box, *entry, *scroll, *list;
-    GtkEventController* keys;
-    char line[4096];
-    gtk_init();
-    loop = g_main_loop_new(NULL, FALSE);
-    w = gtk_window_new();
-    gtk_window_set_title(GTK_WINDOW(w), title);
-    gtk_window_set_default_size(GTK_WINDOW(w), 640, 480);
-    g_signal_connect_swapped(w, "destroy", G_CALLBACK(g_main_loop_quit), loop);
-    keys = gtk_event_controller_key_new();
-    g_signal_connect(keys, "key-pressed", G_CALLBACK(choose_key), loop);
-    gtk_widget_add_controller(w, keys);
-    box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-    gtk_widget_set_margin_top(box, 8);
-    gtk_widget_set_margin_bottom(box, 8);
-    gtk_widget_set_margin_start(box, 8);
-    gtk_widget_set_margin_end(box, 8);
-    gtk_window_set_child(GTK_WINDOW(w), box);
-    entry = gtk_search_entry_new();
-    gtk_box_append(GTK_BOX(box), entry);
-    scroll = gtk_scrolled_window_new();
-    gtk_widget_set_vexpand(scroll, TRUE);
-    gtk_box_append(GTK_BOX(box), scroll);
-    list = gtk_list_box_new();
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
-    while (fgets(line, sizeof(line), stdin)) {
-        GtkWidget *row, *label;
-        char* base;
-        line[strcspn(line, "\n")] = '\0';
-        if (!line[0])
-            continue;
-        base = strchr(line, '/') ? g_path_get_basename(line) : g_strdup(line);
-        label = gtk_label_new(base);
-        gtk_label_set_xalign(GTK_LABEL(label), 0);
-        gtk_widget_set_tooltip_text(label, line);
-        row = gtk_list_box_row_new();
-        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), label);
-        g_object_set_data_full(G_OBJECT(row), "line", g_strdup(line), g_free);
-        gtk_list_box_append(GTK_LIST_BOX(list), row);
-        g_free(base);
-    }
-    gtk_list_box_set_filter_func(GTK_LIST_BOX(list), choose_filter, entry, NULL);
-    g_signal_connect(list, "row-activated", G_CALLBACK(choose_activated), loop);
-    g_signal_connect(entry, "search-changed", G_CALLBACK(choose_search_changed), list);
-    g_signal_connect(entry, "activate", G_CALLBACK(choose_search_activate), list);
-    gtk_search_entry_set_key_capture_widget(GTK_SEARCH_ENTRY(entry), w);
-    gtk_window_set_focus(GTK_WINDOW(w), entry);
-    gtk_window_present(GTK_WINDOW(w));
-    g_main_loop_run(loop);
-    g_main_loop_unref(loop);
-    return choose_status;
+static void choose_search_changed(GtkSearchEntry *entry, gpointer list) {
+  (void)entry;
+  gtk_list_box_invalidate_filter(GTK_LIST_BOX(list));
 }
 
-static gboolean has_default_route(void)
-{
-    char *data = NULL, **lines;
-    gboolean found = FALSE;
-    if (g_file_get_contents("/proc/net/route", &data, NULL, NULL)) {
-        lines = g_strsplit(data, "\n", -1);
-        for (int i = 1; lines[i] && !found; i++) {
-            char iface[64], dest[16];
-            if (sscanf(lines[i], "%63s %15s", iface, dest) == 2 && !strcmp(dest, "00000000"))
-                found = TRUE;
-        }
-        g_strfreev(lines);
-        g_free(data);
+static void choose_search_activate(GtkSearchEntry *entry, gpointer list) {
+  (void)entry;
+  for (int i = 0;; i++) {
+    GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), i);
+    if (!row)
+      return;
+    if (gtk_widget_get_child_visible(GTK_WIDGET(row))) {
+      g_signal_emit_by_name(list, "row-activated", row);
+      return;
     }
-    data = NULL;
-    if (!found && g_file_get_contents("/proc/net/ipv6_route", &data, NULL, NULL)) {
-        lines = g_strsplit(data, "\n", -1);
-        for (int i = 0; lines[i] && !found; i++)
-            if (!strncmp(lines[i], "00000000000000000000000000000000 00 ", 36) && !strstr(lines[i], " lo"))
-                found = TRUE;
-        g_strfreev(lines);
-        g_free(data);
-    }
-    return found;
+  }
 }
 
-static gboolean online(void)
-{
-    CURL* c;
-    CURLcode rc;
-    if (!g_file_test("/proc/net/route", G_FILE_TEST_EXISTS))
-        return TRUE;
-    if (!has_default_route())
-        return FALSE;
-    if (!(c = curl_easy_init()))
-        return TRUE;
-    curl_easy_setopt(c, CURLOPT_URL, "https://html.duckduckgo.com/");
-    curl_easy_setopt(c, CURLOPT_CONNECT_ONLY, 1L);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
-    rc = curl_easy_perform(c);
-    curl_easy_cleanup(c);
-    return rc != CURLE_COULDNT_RESOLVE_HOST && rc != CURLE_COULDNT_CONNECT && rc != CURLE_OPERATION_TIMEDOUT;
+static gboolean choose_key(GtkEventControllerKey *c, guint keyval,
+                           guint keycode, GdkModifierType state,
+                           gpointer loop) {
+  (void)c;
+  (void)keycode;
+  (void)state;
+  if (keyval != GDK_KEY_Escape)
+    return FALSE;
+  g_main_loop_quit(loop);
+  return TRUE;
+}
+
+static int choose(const char *title) {
+  GMainLoop *loop;
+  GtkWidget *w, *box, *entry, *scroll, *list;
+  GtkEventController *keys;
+  char line[4096];
+  gtk_init();
+  loop = g_main_loop_new(NULL, FALSE);
+  w = gtk_window_new();
+  gtk_window_set_title(GTK_WINDOW(w), title);
+  gtk_window_set_default_size(GTK_WINDOW(w), 640, 480);
+  g_signal_connect_swapped(w, "destroy", G_CALLBACK(g_main_loop_quit), loop);
+  keys = gtk_event_controller_key_new();
+  g_signal_connect(keys, "key-pressed", G_CALLBACK(choose_key), loop);
+  gtk_widget_add_controller(w, keys);
+  box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+  gtk_widget_set_margin_top(box, 8);
+  gtk_widget_set_margin_bottom(box, 8);
+  gtk_widget_set_margin_start(box, 8);
+  gtk_widget_set_margin_end(box, 8);
+  gtk_window_set_child(GTK_WINDOW(w), box);
+  entry = gtk_search_entry_new();
+  gtk_box_append(GTK_BOX(box), entry);
+  scroll = gtk_scrolled_window_new();
+  gtk_widget_set_vexpand(scroll, TRUE);
+  gtk_box_append(GTK_BOX(box), scroll);
+  list = gtk_list_box_new();
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list);
+  while (fgets(line, sizeof(line), stdin)) {
+    GtkWidget *row, *label;
+    char *base;
+    line[strcspn(line, "\n")] = '\0';
+    if (!line[0])
+      continue;
+    base = strchr(line, '/') ? g_path_get_basename(line) : g_strdup(line);
+    label = gtk_label_new(base);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_widget_set_tooltip_text(label, line);
+    row = gtk_list_box_row_new();
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), label);
+    g_object_set_data_full(G_OBJECT(row), "line", g_strdup(line), g_free);
+    gtk_list_box_append(GTK_LIST_BOX(list), row);
+    g_free(base);
+  }
+  gtk_list_box_set_filter_func(GTK_LIST_BOX(list), choose_filter, entry, NULL);
+  g_signal_connect(list, "row-activated", G_CALLBACK(choose_activated), loop);
+  g_signal_connect(entry, "search-changed", G_CALLBACK(choose_search_changed),
+                   list);
+  g_signal_connect(entry, "activate", G_CALLBACK(choose_search_activate), list);
+  gtk_search_entry_set_key_capture_widget(GTK_SEARCH_ENTRY(entry), w);
+  gtk_window_set_focus(GTK_WINDOW(w), entry);
+  gtk_window_present(GTK_WINDOW(w));
+  g_main_loop_run(loop);
+  g_main_loop_unref(loop);
+  return choose_status;
+}
+
+static gboolean has_default_route(void) {
+  char *data = NULL, **lines;
+  gboolean found = FALSE;
+  if (g_file_get_contents("/proc/net/route", &data, NULL, NULL)) {
+    lines = g_strsplit(data, "\n", -1);
+    for (int i = 1; lines[i] && !found; i++) {
+      char iface[64], dest[16];
+      if (sscanf(lines[i], "%63s %15s", iface, dest) == 2 &&
+          !strcmp(dest, "00000000"))
+        found = TRUE;
+    }
+    g_strfreev(lines);
+    g_free(data);
+  }
+  data = NULL;
+  if (!found &&
+      g_file_get_contents("/proc/net/ipv6_route", &data, NULL, NULL)) {
+    lines = g_strsplit(data, "\n", -1);
+    for (int i = 0; lines[i] && !found; i++)
+      if (!strncmp(lines[i], "00000000000000000000000000000000 00 ", 36) &&
+          !strstr(lines[i], " lo"))
+        found = TRUE;
+    g_strfreev(lines);
+    g_free(data);
+  }
+  return found;
+}
+
+static gboolean online(void) {
+  CURL *c;
+  CURLcode rc;
+  if (!g_file_test("/proc/net/route", G_FILE_TEST_EXISTS))
+    return TRUE;
+  if (!has_default_route())
+    return FALSE;
+  if (!(c = curl_easy_init()))
+    return TRUE;
+  curl_easy_setopt(c, CURLOPT_URL, "https://html.duckduckgo.com/");
+  curl_easy_setopt(c, CURLOPT_CONNECT_ONLY, 1L);
+  curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
+  rc = curl_easy_perform(c);
+  curl_easy_cleanup(c);
+  return rc != CURLE_COULDNT_RESOLVE_HOST && rc != CURLE_COULDNT_CONNECT &&
+         rc != CURLE_OPERATION_TIMEDOUT;
 }
 
 typedef struct {
-    char* label;
-    char* path;
-    const Platform* plat;
+  char *label;
+  char *path;
+  const Platform *plat;
 } Downloaded;
 
-static void downloaded_free(gpointer p)
-{
-    Downloaded* d = p;
-    g_free(d->label);
-    g_free(d->path);
-    g_free(d);
+static void downloaded_free(gpointer p) {
+  Downloaded *d = p;
+  g_free(d->label);
+  g_free(d->path);
+  g_free(d);
 }
 
-static void downloaded_add(GPtrArray* games, GHashTable* seen, const char* path, const Platform* p)
-{
-    Downloaded* d;
-    char* base;
-    if (g_hash_table_contains(seen, path) || !g_file_test(path, G_FILE_TEST_IS_REGULAR))
-        return;
-    g_hash_table_add(seen, g_strdup(path));
-    base = g_path_get_basename(path);
-    d = g_new0(Downloaded, 1);
-    d->label = g_strdup_printf("%s (%s)", base, p->name);
-    d->path = g_strdup(path);
-    d->plat = p;
-    g_ptr_array_add(games, d);
-    g_free(base);
+static void downloaded_add(GPtrArray *games, GHashTable *seen, const char *path,
+                           const Platform *p) {
+  Downloaded *d;
+  char *base;
+  if (g_hash_table_contains(seen, path) ||
+      !g_file_test(path, G_FILE_TEST_IS_REGULAR))
+    return;
+  g_hash_table_add(seen, g_strdup(path));
+  base = g_path_get_basename(path);
+  d = g_new0(Downloaded, 1);
+  d->label = g_strdup_printf("%s (%s)", base, p->name);
+  d->path = g_strdup(path);
+  d->plat = p;
+  g_ptr_array_add(games, d);
+  g_free(base);
 }
 
-static gint downloaded_cmp(gconstpointer a, gconstpointer b)
-{
-    const Downloaded *x = *(Downloaded* const*)a, *y = *(Downloaded* const*)b;
-    return g_ascii_strcasecmp(x->label, y->label);
+static gint downloaded_cmp(gconstpointer a, gconstpointer b) {
+  const Downloaded *x = *(Downloaded *const *)a, *y = *(Downloaded *const *)b;
+  return g_ascii_strcasecmp(x->label, y->label);
 }
 
-static GPtrArray* downloaded_games(void)
-{
-    GPtrArray* games = g_ptr_array_new_with_free_func(downloaded_free);
-    GHashTable* seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    char *path = index_path(), *data = NULL;
-    if (g_file_get_contents(path, &data, NULL, NULL)) {
-        char** lines = g_strsplit(data, "\n", -1);
-        for (int i = 0; lines[i]; i++) {
-            char *tab = strchr(lines[i], '\t'), *slash;
-            if (!tab || !(slash = strchr(lines[i], '/')) || slash > tab)
-                continue;
-            *slash = '\0';
-            for (size_t j = 0; j < G_N_ELEMENTS(platforms); j++)
-                if (!strcmp(platforms[j].dir, lines[i]) && available(&platforms[j]))
-                    downloaded_add(games, seen, tab + 1, &platforms[j]);
-        }
-        g_strfreev(lines);
-        g_free(data);
+static GPtrArray *downloaded_games(void) {
+  GPtrArray *games = g_ptr_array_new_with_free_func(downloaded_free);
+  GHashTable *seen =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  char *path = index_path(), *data = NULL;
+  if (g_file_get_contents(path, &data, NULL, NULL)) {
+    char **lines = g_strsplit(data, "\n", -1);
+    for (int i = 0; lines[i]; i++) {
+      char *tab = strchr(lines[i], '\t'), *slash;
+      if (!tab || !(slash = strchr(lines[i], '/')) || slash > tab)
+        continue;
+      *slash = '\0';
+      for (size_t j = 0; j < G_N_ELEMENTS(platforms); j++)
+        if (!strcmp(platforms[j].dir, lines[i]) && available(&platforms[j]))
+          downloaded_add(games, seen, tab + 1, &platforms[j]);
     }
-    g_free(path);
-    for (size_t i = 0; i < G_N_ELEMENTS(platforms); i++) {
-        const Platform* p = &platforms[i];
-        char* dir = rom_dir_for(p);
-        GDir* d = available(p) ? g_dir_open(dir, 0, NULL) : NULL;
-        const char* n;
-        while (d && (n = g_dir_read_name(d))) {
-            if (n[0] != '.' && ext_in(n, p->exts)) {
-                char* f = g_build_filename(dir, n, NULL);
-                downloaded_add(games, seen, f, p);
-                g_free(f);
-            }
-        }
-        if (d)
-            g_dir_close(d);
-        g_free(dir);
+    g_strfreev(lines);
+    g_free(data);
+  }
+  g_free(path);
+  for (size_t i = 0; i < G_N_ELEMENTS(platforms); i++) {
+    const Platform *p = &platforms[i];
+    char *dir = rom_dir_for(p);
+    GDir *d = available(p) ? g_dir_open(dir, 0, NULL) : NULL;
+    const char *n;
+    while (d && (n = g_dir_read_name(d))) {
+      if (n[0] != '.' && ext_in(n, p->exts)) {
+        char *f = g_build_filename(dir, n, NULL);
+        downloaded_add(games, seen, f, p);
+        g_free(f);
+      }
     }
-    g_hash_table_destroy(seen);
-    g_ptr_array_sort(games, downloaded_cmp);
-    return games;
+    if (d)
+      g_dir_close(d);
+    g_free(dir);
+  }
+  g_hash_table_destroy(seen);
+  g_ptr_array_sort(games, downloaded_cmp);
+  return games;
 }
 
-static char* pick(const char* title, const char* lines)
-{
-    char *fuzzel = g_find_program_in_path("fuzzel"), *self = g_file_read_link("/proc/self/exe", NULL), *out = NULL, *prompt;
-    const char* desktop = g_getenv("XDG_CURRENT_DESKTOP");
-    GSubprocess* sp;
-    prompt = g_strdup_printf("%s ❯ ", title);
-    if (fuzzel && desktop && !strcmp(desktop, "dwl"))
-        sp = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE, NULL, fuzzel, "--dmenu", "--prompt", prompt, NULL);
-    else
-        sp = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE, NULL, self ? self : "tinyhat-play", "--choose", title, NULL);
-    if (sp) {
-        if (!g_subprocess_communicate_utf8(sp, lines, NULL, &out, NULL, NULL) || !g_subprocess_get_if_exited(sp)
-            || g_subprocess_get_exit_status(sp)) {
-            g_free(out);
-            out = NULL;
-        }
-        g_object_unref(sp);
+static char *pick(const char *title, const char *lines) {
+  char *fuzzel = g_find_program_in_path("fuzzel"),
+       *self = g_file_read_link("/proc/self/exe", NULL), *out = NULL, *prompt;
+  const char *desktop = g_getenv("XDG_CURRENT_DESKTOP");
+  GSubprocess *sp;
+  prompt = g_strdup_printf("%s ❯ ", title);
+  if (fuzzel && desktop && !strcmp(desktop, "dwl"))
+    sp = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE |
+                              G_SUBPROCESS_FLAGS_STDOUT_PIPE,
+                          NULL, fuzzel, "--dmenu", "--prompt", prompt, NULL);
+  else
+    sp = g_subprocess_new(
+        G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE, NULL,
+        self ? self : "tinyhat-play", "--choose", title, NULL);
+  if (sp) {
+    if (!g_subprocess_communicate_utf8(sp, lines, NULL, &out, NULL, NULL) ||
+        !g_subprocess_get_if_exited(sp) || g_subprocess_get_exit_status(sp)) {
+      g_free(out);
+      out = NULL;
     }
-    if (out)
-        g_strchomp(out);
-    g_free(prompt);
-    g_free(self);
-    g_free(fuzzel);
-    return out;
+    g_object_unref(sp);
+  }
+  if (out)
+    g_strchomp(out);
+  g_free(prompt);
+  g_free(self);
+  g_free(fuzzel);
+  return out;
 }
 
-static int offline_menu(void)
-{
-    GPtrArray* games = downloaded_games();
-    GString* lines = g_string_new(NULL);
-    char* chosen;
-    int rc = 0;
-    if (!games->len) {
-        notify("The system appears to be offline", "No games have been downloaded yet. Connect to the internet to search for homebrew games.");
-        fputs("tinyhat-play: the system appears to be offline, and no games have been downloaded yet\n", stderr);
-        g_ptr_array_free(games, TRUE);
-        g_string_free(lines, TRUE);
-        return 1;
-    }
-    notify("The system appears to be offline", "Choose one of the downloaded games instead.");
-    for (guint i = 0; i < games->len; i++)
-        g_string_append_printf(lines, "%s\n", ((Downloaded*)games->pdata[i])->label);
-    chosen = pick("Offline, play a downloaded game", lines->str);
-    for (guint i = 0; chosen && *chosen && i < games->len; i++) {
-        Downloaded* d = games->pdata[i];
-        GError* err = NULL;
-        if (strcmp(d->label, chosen))
-            continue;
-        plat = d->plat;
-        if (!spawn_game(d->path, FALSE, &err)) {
-            fprintf(stderr, "tinyhat-play: could not start the emulator: %s\n", err->message);
-            g_error_free(err);
-            rc = 1;
-        }
-        break;
-    }
-    g_free(chosen);
-    g_string_free(lines, TRUE);
+static int offline_menu(void) {
+  GPtrArray *games = downloaded_games();
+  GString *lines = g_string_new(NULL);
+  char *chosen;
+  int rc = 0;
+  if (!games->len) {
+    notify("The system appears to be offline",
+           "No games have been downloaded yet. Connect to the internet to "
+           "search for homebrew games.");
+    fputs("tinyhat-play: the system appears to be offline, and no games have "
+          "been downloaded yet\n",
+          stderr);
     g_ptr_array_free(games, TRUE);
-    return rc;
+    g_string_free(lines, TRUE);
+    return 1;
+  }
+  notify("The system appears to be offline",
+         "Choose one of the downloaded games instead.");
+  for (guint i = 0; i < games->len; i++)
+    g_string_append_printf(lines, "%s\n",
+                           ((Downloaded *)games->pdata[i])->label);
+  chosen = pick("Offline, play a downloaded game", lines->str);
+  for (guint i = 0; chosen && *chosen && i < games->len; i++) {
+    Downloaded *d = games->pdata[i];
+    GError *err = NULL;
+    if (strcmp(d->label, chosen))
+      continue;
+    plat = d->plat;
+    if (!spawn_game(d->path, FALSE, &err)) {
+      fprintf(stderr, "tinyhat-play: could not start the emulator: %s\n",
+              err->message);
+      g_error_free(err);
+      rc = 1;
+    }
+    break;
+  }
+  g_free(chosen);
+  g_string_free(lines, TRUE);
+  g_ptr_array_free(games, TRUE);
+  return rc;
 }
 
-int main(int argc, char** argv)
-{
-    if (argc > 1 && !strcmp(argv[1], "--choose"))
-        return choose(argc > 2 ? argv[2] : "Choose");
-    curl_global_init(CURL_GLOBAL_DEFAULT);
-    share = curl_share_init();
-    if (share) {
-        curl_share_setopt(share, CURLSHOPT_LOCKFUNC, share_lock_cb);
-        curl_share_setopt(share, CURLSHOPT_UNLOCKFUNC, share_unlock_cb);
-        curl_share_setopt(share, CURLSHOPT_SHARE, CURL_LOCK_DATA_COOKIE);
-    }
-    if (argc > 1) {
-        GString* q = g_string_new(NULL);
-        char* query;
-        Job* job;
-        int first = 1;
-        headless = TRUE;
-        if (argc > 2 && !strcmp(argv[1], "--platform")) {
-            for (size_t i = 0; i < G_N_ELEMENTS(platforms) && !headless_one; i++)
-                if (!g_ascii_strcasecmp(argv[2], platforms[i].dir) && available(&platforms[i])) {
-                    plat = &platforms[i];
-                    headless_one = TRUE;
-                }
-            if (!headless_one) {
-                fprintf(stderr, "tinyhat-play: unknown platform: %s\n", argv[2]);
-                curl_global_cleanup();
-                return 1;
-            }
-            first = 3;
+int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "--choose"))
+    return choose(argc > 2 ? argv[2] : "Choose");
+  curl_global_init(CURL_GLOBAL_DEFAULT);
+  share = curl_share_init();
+  if (share) {
+    curl_share_setopt(share, CURLSHOPT_LOCKFUNC, share_lock_cb);
+    curl_share_setopt(share, CURLSHOPT_UNLOCKFUNC, share_unlock_cb);
+    curl_share_setopt(share, CURLSHOPT_SHARE, CURL_LOCK_DATA_COOKIE);
+  }
+  if (argc > 1) {
+    GString *q = g_string_new(NULL);
+    char *query;
+    Job *job;
+    int first = 1;
+    headless = TRUE;
+    if (argc > 2 && !strcmp(argv[1], "--platform")) {
+      for (size_t i = 0; i < G_N_ELEMENTS(platforms) && !headless_one; i++)
+        if (!g_ascii_strcasecmp(argv[2], platforms[i].dir) &&
+            available(&platforms[i])) {
+          plat = &platforms[i];
+          headless_one = TRUE;
         }
-        for (int i = first; i < argc; i++) {
-            if (i > first)
-                g_string_append_c(q, ' ');
-            g_string_append(q, argv[i]);
-        }
-        query = g_strstrip(g_string_free(q, FALSE));
-        if (!*query) {
-            fputs("usage: tinyhat-play [--platform snes|gba|genesis|c64|dos|tic80|nes|sms|chip8|zx|wine] [game name]\n", stderr);
-            curl_global_cleanup();
-            return 1;
-        }
-        job = g_new0(Job, 1);
-        job->query = query;
-        job->run_setup = FALSE;
-        worker(job);
+      if (!headless_one) {
+        fprintf(stderr, "tinyhat-play: unknown platform: %s\n", argv[2]);
         curl_global_cleanup();
-        return play_ok ? 0 : 1;
+        return 1;
+      }
+      first = 3;
     }
-    if (!online()) {
-        int rc = offline_menu();
-        curl_global_cleanup();
-        return rc;
+    for (int i = first; i < argc; i++) {
+      if (i > first)
+        g_string_append_c(q, ' ');
+      g_string_append(q, argv[i]);
     }
-    gtk_init();
-    GMainLoop* loop = g_main_loop_new(NULL, FALSE);
-    win = gtk_window_new();
-    gtk_window_set_title(GTK_WINDOW(win), "Homebrew Search");
-    gtk_window_set_default_size(GTK_WINDOW(win), 420, -1);
-    g_signal_connect(win, "destroy", G_CALLBACK(on_destroy), loop);
-    GtkEventController* keys = gtk_event_controller_key_new();
-    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key), NULL);
-    gtk_widget_add_controller(win, keys);
-    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    gtk_widget_set_margin_top(box, 16);
-    gtk_widget_set_margin_bottom(box, 16);
-    gtk_widget_set_margin_start(box, 16);
-    gtk_widget_set_margin_end(box, 16);
-    gtk_window_set_child(GTK_WINDOW(win), box);
-    GtkWidget* label = gtk_label_new("Choose a platform, then search for a homebrew game to download and run. It may take a little while to launch it.");
-    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
-    gtk_label_set_max_width_chars(GTK_LABEL(label), 40);
-    gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
-    gtk_widget_set_vexpand(label, TRUE);
-    gtk_box_append(GTK_BOX(box), label);
-    GtkWidget* grid = gtk_grid_new();
-    gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
-    gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
-    gtk_grid_set_column_homogeneous(GTK_GRID(grid), FALSE);
-    for (size_t i = 0, pos = 0; i < G_N_ELEMENTS(radio_order); i++) {
-        int idx = radio_order[i];
-        GtkWidget* radio;
-        if (!available(&platforms[idx]))
-            continue;
-        radio = gtk_check_button_new_with_label(platforms[idx].name);
-        if (pos)
-            gtk_check_button_set_group(GTK_CHECK_BUTTON(radio), GTK_CHECK_BUTTON(radios[radio_order[0]]));
-        radios[idx] = radio;
-        g_signal_connect(radio, "toggled", G_CALLBACK(on_platform_toggled), (gpointer)&platforms[idx]);
-        gtk_grid_attach(GTK_GRID(grid), radio, (int)(pos % 3), (int)(pos / 3), 1, 1);
-        pos++;
+    query = g_strstrip(g_string_free(q, FALSE));
+    if (!*query) {
+      fputs(
+          "usage: tinyhat-play [--platform "
+          "snes|gba|genesis|c64|dos|tic80|nes|sms|chip8|zx|wine] [game name]\n",
+          stderr);
+      curl_global_cleanup();
+      return 1;
     }
-    gtk_box_append(GTK_BOX(box), grid);
-    setup_check = gtk_check_button_new_with_label("Run setup first");
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(setup_check), FALSE);
-    gtk_widget_set_visible(setup_check, FALSE);
-    gtk_box_append(GTK_BOX(box), setup_check);
-    turbo_check = gtk_check_button_new_with_label("Turbo");
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(turbo_check), TRUE);
-    gtk_widget_set_tooltip_text(turbo_check, "Turn it off for early DOS games (around 1981-1987) that run too fast. Runs at about the speed of the original 4.77 MHz IBM PC.");
-    gtk_widget_set_visible(turbo_check, FALSE);
-    gtk_box_append(GTK_BOX(box), turbo_check);
-    ignore_cache_check = gtk_check_button_new_with_label("Ignore previously downloaded files");
-    gtk_box_append(GTK_BOX(box), ignore_cache_check);
-    gtk_check_button_set_active(GTK_CHECK_BUTTON(radios[0]), TRUE);
-    entry = gtk_entry_new();
-    g_signal_connect(entry, "activate", G_CALLBACK(on_play), NULL);
-    gtk_box_append(GTK_BOX(box), entry);
-    button = gtk_button_new_with_label("Play");
-    g_signal_connect(button, "clicked", G_CALLBACK(on_play), NULL);
-    gtk_box_append(GTK_BOX(box), button);
-    statuslbl = gtk_label_new("");
-    gtk_label_set_ellipsize(GTK_LABEL(statuslbl), PANGO_ELLIPSIZE_MIDDLE);
-    gtk_widget_set_vexpand(statuslbl, TRUE);
-    gtk_box_append(GTK_BOX(box), statuslbl);
-    gtk_window_set_focus(GTK_WINDOW(win), entry);
-    gtk_window_present(GTK_WINDOW(win));
-    gtk_widget_grab_focus(entry);
-    g_main_loop_run(loop);
-    g_main_loop_unref(loop);
+    job = g_new0(Job, 1);
+    job->query = query;
+    job->run_setup = FALSE;
+    worker(job);
     curl_global_cleanup();
-    return 0;
+    return play_ok ? 0 : 1;
+  }
+  if (!online()) {
+    int rc = offline_menu();
+    curl_global_cleanup();
+    return rc;
+  }
+  gtk_init();
+  GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+  win = gtk_window_new();
+  gtk_window_set_title(GTK_WINDOW(win), "Homebrew Search");
+  gtk_window_set_default_size(GTK_WINDOW(win), 420, -1);
+  g_signal_connect(win, "destroy", G_CALLBACK(on_destroy), loop);
+  GtkEventController *keys = gtk_event_controller_key_new();
+  g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key), NULL);
+  gtk_widget_add_controller(win, keys);
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+  gtk_widget_set_margin_top(box, 16);
+  gtk_widget_set_margin_bottom(box, 16);
+  gtk_widget_set_margin_start(box, 16);
+  gtk_widget_set_margin_end(box, 16);
+  gtk_window_set_child(GTK_WINDOW(win), box);
+  GtkWidget *label = gtk_label_new(
+      "Choose a platform, then search for a homebrew game to download and run. "
+      "It may take a little while to launch it.");
+  gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+  gtk_label_set_max_width_chars(GTK_LABEL(label), 40);
+  gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
+  gtk_widget_set_vexpand(label, TRUE);
+  gtk_box_append(GTK_BOX(box), label);
+  GtkWidget *grid = gtk_grid_new();
+  gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+  gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
+  gtk_grid_set_column_homogeneous(GTK_GRID(grid), FALSE);
+  for (size_t i = 0, pos = 0; i < G_N_ELEMENTS(radio_order); i++) {
+    int idx = radio_order[i];
+    GtkWidget *radio;
+    if (!available(&platforms[idx]))
+      continue;
+    radio = gtk_check_button_new_with_label(platforms[idx].name);
+    if (pos)
+      gtk_check_button_set_group(GTK_CHECK_BUTTON(radio),
+                                 GTK_CHECK_BUTTON(radios[radio_order[0]]));
+    radios[idx] = radio;
+    g_signal_connect(radio, "toggled", G_CALLBACK(on_platform_toggled),
+                     (gpointer)&platforms[idx]);
+    gtk_grid_attach(GTK_GRID(grid), radio, (int)(pos % 3), (int)(pos / 3), 1,
+                    1);
+    pos++;
+  }
+  gtk_box_append(GTK_BOX(box), grid);
+  setup_check = gtk_check_button_new_with_label("Run setup first");
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(setup_check), FALSE);
+  gtk_widget_set_visible(setup_check, FALSE);
+  gtk_box_append(GTK_BOX(box), setup_check);
+  turbo_check = gtk_check_button_new_with_label("Turbo");
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(turbo_check), TRUE);
+  gtk_widget_set_tooltip_text(
+      turbo_check,
+      "Turn it off for early DOS games (around 1981-1987) that run too fast. "
+      "Runs at about the speed of the original 4.77 MHz IBM PC.");
+  gtk_widget_set_visible(turbo_check, FALSE);
+  gtk_box_append(GTK_BOX(box), turbo_check);
+  ignore_cache_check =
+      gtk_check_button_new_with_label("Ignore previously downloaded files");
+  gtk_box_append(GTK_BOX(box), ignore_cache_check);
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(radios[0]), TRUE);
+  entry = gtk_entry_new();
+  g_signal_connect(entry, "activate", G_CALLBACK(on_play), NULL);
+  gtk_box_append(GTK_BOX(box), entry);
+  button = gtk_button_new_with_label("Play");
+  g_signal_connect(button, "clicked", G_CALLBACK(on_play), NULL);
+  gtk_box_append(GTK_BOX(box), button);
+  statuslbl = gtk_label_new("");
+  gtk_label_set_ellipsize(GTK_LABEL(statuslbl), PANGO_ELLIPSIZE_MIDDLE);
+  gtk_widget_set_vexpand(statuslbl, TRUE);
+  gtk_box_append(GTK_BOX(box), statuslbl);
+  gtk_window_set_focus(GTK_WINDOW(win), entry);
+  gtk_window_present(GTK_WINDOW(win));
+  gtk_widget_grab_focus(entry);
+  g_main_loop_run(loop);
+  g_main_loop_unref(loop);
+  curl_global_cleanup();
+  return 0;
 }
