@@ -58,6 +58,7 @@ static game *busy_game;
 static char *setup_file;
 
 static void refresh(void);
+static void sync_tabs(void);
 static void load_games(void);
 static GPtrArray *rom_files(game *g);
 static void fill_explore(void);
@@ -1020,7 +1021,8 @@ static void run_next(void) {
 static void start_steps(game *g) {
   busy_game = g;
   if (views)
-    gtk_stack_set_visible_child_name(GTK_STACK(views), "library");
+    sync_tabs();
+  gtk_stack_set_visible_child_name(GTK_STACK(views), "library");
   if ((!g->exe && !g->catalog) ||
       (g->catalog && g->played == 0 && g->last == 0))
     g->fresh = TRUE;
@@ -2111,7 +2113,8 @@ static void download_offer(game *g, const offer *o) {
   downloads++;
   show_busy();
   if (views)
-    gtk_stack_set_visible_child_name(GTK_STACK(views), "library");
+    sync_tabs();
+  gtk_stack_set_visible_child_name(GTK_STACK(views), "library");
   g_subprocess_wait_check_async(p, NULL, download_done, g_strdup(g->id));
   refresh();
 }
@@ -2141,6 +2144,8 @@ static void install_offer(const offer *o) {
   if (!g)
     return;
   if (is_windows_plat(o->plat)) {
+    if (strcmp(o->plat, "windows") != 0)
+      g->platform = g_strdup(o->plat);
     install_windows_offer(g, o);
   } else {
     g->catalog = g_strdup(o->title);
@@ -2166,6 +2171,15 @@ static void offer_clicked(GtkButton *b, gpointer user) {
   guint i = GPOINTER_TO_UINT(user);
   if (offers && i < offers->len)
     install_offer(g_ptr_array_index(offers, i));
+}
+
+static const char *themed_icon(const char *name) {
+  static char plain[128];
+  GtkIconTheme *t = gtk_icon_theme_get_for_display(gdk_display_get_default());
+  if (!g_str_has_suffix(name, "-symbolic") || gtk_icon_theme_has_icon(t, name))
+    return name;
+  g_snprintf(plain, sizeof plain, "%.*s", (int)(strlen(name) - 9), name);
+  return gtk_icon_theme_has_icon(t, plain) ? plain : name;
 }
 
 static GtkWidget *big_button(const char *icon, const char *title,
@@ -2249,10 +2263,17 @@ static void fill_explore(void) {
                    big_button("folder-open-symbolic",
                               "Add a game that is already installed",
                               "Choose the program that starts it", "app.add"));
+    if (have("tinyhat-steam"))
+      gtk_box_append(
+          GTK_BOX(explore_box),
+          big_button("steam", "Install Steam",
+                     "Valve's store and launcher, started in Big Picture mode",
+                     "app.steam"));
     if (is_x86_64())
       gtk_box_append(
           GTK_BOX(explore_box),
-          big_button("web-browser-symbolic", "Install Battle.net",
+          big_button("web-browser-symbolic",
+                     "Install Battle.net (experimental)",
                      "Blizzard's launcher, downloaded from battle.net",
                      "app.battlenet"));
   }
@@ -2283,8 +2304,10 @@ static void fill_add_menu(void) {
     g_menu_append(m, "Install a game…", "app.install");
     g_menu_append(m, "Add an installed game…", "app.add");
   }
+  if (have_wine() && have("tinyhat-steam"))
+    g_menu_append(m, "Install Steam", "app.steam");
   if (have_wine() && is_x86_64())
-    g_menu_append(m, "Install Battle.net", "app.battlenet");
+    g_menu_append(m, "Install Battle.net (experimental)", "app.battlenet");
   gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(add_button), G_MENU_MODEL(m));
   g_object_unref(m);
   gtk_widget_set_visible(add_button, have_wine());
@@ -3994,6 +4017,12 @@ static void update_play(game *g) {
                                                : "suggested-action");
 }
 
+static void sync_tabs(void) {
+  if (views && stack)
+    gtk_stack_page_set_visible(gtk_stack_get_page(GTK_STACK(views), stack),
+                               games->len > 0);
+}
+
 static void refresh(void) {
   if (!flow)
     return;
@@ -4004,6 +4033,7 @@ static void refresh(void) {
     gtk_flow_box_append(GTK_FLOW_BOX(flow),
                         make_card(g_ptr_array_index(games, i)));
   fill_explore();
+  sync_tabs();
   if (!games->len && views &&
       !g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(views)), "library"))
     gtk_stack_set_visible_child_name(GTK_STACK(views), "explore");
@@ -4054,6 +4084,12 @@ static void child_activated(GtkFlowBox *box, GtkFlowBoxChild *child,
   }
 }
 
+static void spawn_steam(void) {
+  const char *argv[] = {"tinyhat-steam", NULL};
+  g_spawn_async(NULL, (char **)argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
+                NULL, NULL);
+}
+
 static void app_action(GSimpleAction *a, GVariant *param, gpointer user) {
   (void)param;
   (void)user;
@@ -4064,6 +4100,8 @@ static void app_action(GSimpleAction *a, GVariant *param, gpointer user) {
     show_add(TRUE, NULL);
   else if (strcmp(name, "battlenet") == 0)
     install_battlenet();
+  else if (strcmp(name, "steam") == 0)
+    spawn_steam();
   else if (strcmp(name, "explore") == 0)
     show_explore();
   else if (strcmp(name, "wine") == 0)
@@ -4079,7 +4117,7 @@ static GtkWidget *big_button(const char *icon, const char *title,
   gtk_widget_set_margin_end(row, 10);
   gtk_widget_set_margin_top(row, 8);
   gtk_widget_set_margin_bottom(row, 8);
-  GtkWidget *img = gtk_image_new_from_icon_name(icon);
+  GtkWidget *img = gtk_image_new_from_icon_name(themed_icon(icon));
   gtk_image_set_pixel_size(GTK_IMAGE(img), 24);
   gtk_box_append(GTK_BOX(row), img);
   GtkWidget *text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
@@ -4176,6 +4214,7 @@ static void activate(GtkApplication *a, gpointer user) {
       {"install", app_action, NULL, NULL, NULL, {0}},
       {"add", app_action, NULL, NULL, NULL, {0}},
       {"battlenet", app_action, NULL, NULL, NULL, {0}},
+      {"steam", app_action, NULL, NULL, NULL, {0}},
       {"explore", app_action, NULL, NULL, NULL, {0}},
       {"wine", app_action, NULL, NULL, NULL, {0}},
   };
@@ -4184,7 +4223,7 @@ static void activate(GtkApplication *a, gpointer user) {
   GtkWidget *header = gtk_header_bar_new();
   add_button = gtk_menu_button_new();
   gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(add_button),
-                                "list-add-symbolic");
+                                themed_icon("list-add-symbolic"));
   gtk_widget_set_tooltip_text(add_button, "Add a game");
   fill_add_menu();
   gtk_header_bar_pack_start(GTK_HEADER_BAR(header), add_button);
@@ -4225,7 +4264,6 @@ static void activate(GtkApplication *a, gpointer user) {
   gtk_box_append(GTK_BOX(library), search);
   gtk_box_append(GTK_BOX(library), scroll);
   gtk_stack_add_named(GTK_STACK(stack), library, "games");
-  gtk_stack_add_titled(GTK_STACK(views), stack, "library", "Games");
   explore_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
   gtk_widget_set_margin_start(explore_box, 18);
   gtk_widget_set_margin_end(explore_box, 18);
@@ -4239,7 +4277,9 @@ static void activate(GtkApplication *a, gpointer user) {
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(escroll), GTK_POLICY_NEVER,
                                  GTK_POLICY_AUTOMATIC);
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(escroll), clamp);
-  gtk_stack_add_titled(GTK_STACK(views), escroll, "explore", "Explore");
+  gtk_stack_add_titled(GTK_STACK(views), escroll, "explore", "Games");
+  gtk_stack_add_titled(GTK_STACK(views), stack, "library", "Library");
+  sync_tabs();
   gtk_widget_set_vexpand(views, TRUE);
   gtk_box_append(GTK_BOX(outer), views);
   busybar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
