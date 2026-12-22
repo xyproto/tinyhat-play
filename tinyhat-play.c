@@ -33,6 +33,8 @@ static int play_ok = 0;
 static gboolean ddg_blocked = FALSE;
 static GHashTable *host_last = NULL;
 static GHashTable *host_limited = NULL;
+static long long too_large = 0, too_large_lim = 0;
+static const char *too_large_plat = NULL;
 static CURLSH *share = NULL;
 static GMutex share_lock[CURL_LOCK_DATA_LAST];
 
@@ -2458,6 +2460,11 @@ static char *install(const char *query, Candidate *c, const char *work) {
     if (size > lim) {
       status("Skipping %s: %lld MB is too large for %s", name,
              (long long)(size / MB), plat->name);
+      if (!too_large || size < too_large) {
+        too_large = size;
+        too_large_lim = lim;
+        too_large_plat = plat->name;
+      }
       g_free(url);
       g_free(name);
       g_free(file);
@@ -2919,6 +2926,8 @@ static gpointer worker(gpointer data) {
     return NULL;
   }
   ddg_blocked = ddg_recently_blocked();
+  too_large = too_large_lim = 0;
+  too_large_plat = NULL;
   host_last = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
   host_limited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   if (headless && !headless_one) {
@@ -2947,6 +2956,11 @@ static gpointer worker(gpointer data) {
            query, names->str, hosts->next ? "are" : "is");
     g_string_free(names, TRUE);
     g_list_free(hosts);
+  } else if (too_large) {
+    status("Found %s downloads for \"%s\", but the smallest is %lld MB, and "
+           "at most %lld MB fits on this computer",
+           too_large_plat, query, (too_large + MB - 1) / MB,
+           too_large_lim / MB);
   } else if (ddg_blocked) {
     status("No game found on itch.io for \"%s\", and DuckDuckGo is limiting "
            "searches right now",
