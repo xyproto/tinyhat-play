@@ -10,7 +10,7 @@ SCRIPTS = tinyhat-emulate tinyhat-getgame
 all: $(PROGRAMS)
 
 tinyhat-play: tinyhat-play.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) $$($(PKG_CONFIG) --cflags gtk4 libcurl) -o $@ tinyhat-play.c $(LDFLAGS) $$($(PKG_CONFIG) --libs gtk4 libcurl)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $$($(PKG_CONFIG) --cflags gtk4 libcurl libarchive) -o $@ tinyhat-play.c $(LDFLAGS) $$($(PKG_CONFIG) --libs gtk4 libcurl libarchive)
 
 tinyhat-games: tinyhat-games.c
 	$(CC) -std=gnu23 $(CPPFLAGS) $(CFLAGS) $$($(PKG_CONFIG) --cflags gtk4) -o $@ tinyhat-games.c $(LDFLAGS) $$($(PKG_CONFIG) --libs gtk4)

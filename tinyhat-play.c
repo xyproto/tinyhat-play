@@ -1,3 +1,5 @@
+#include <archive.h>
+#include <archive_entry.h>
 #include <ctype.h>
 #include <curl/curl.h>
 #include <dirent.h>
@@ -8,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
@@ -16,6 +19,7 @@
 #define MAX_PAGE (4 * 1024 * 1024)
 #define MAX_RESULTS 10
 #define MB (1024 * 1024)
+#define ARCHIVE_MAX (160 * MB)
 
 static GtkWidget *win, *entry, *button, *statuslbl, *setup_check, *turbo_check,
     *ignore_cache_check;
@@ -2172,10 +2176,129 @@ static int move_tree(const char *from, const char *to) {
          g_spawn_check_wait_status(st, NULL);
 }
 
+static int in_ram(const char *path, int depth) {
+  char line[4096], mp[2048], type[64], opts[2048], best_type[64] = "",
+                                                   best_opts[2048] = "";
+  size_t best = 0;
+  FILE *f = fopen("/proc/self/mountinfo", "re");
+  if (!f || depth > 4) {
+    if (f)
+      fclose(f);
+    return 0;
+  }
+  while (fgets(line, sizeof line, f)) {
+    char *dash = strstr(line, " - ");
+    size_t l;
+    if (!dash || sscanf(line, "%*s %*s %*s %*s %2047s", mp) != 1 ||
+        sscanf(dash + 3, "%63s %*s %2047s", type, opts) != 2)
+      continue;
+    l = strlen(mp);
+    if (strncmp(path, mp, l) ||
+        (l > 1 && path[l] != '/' && path[l] != '\0') || l < best)
+      continue;
+    best = l;
+    g_strlcpy(best_type, type, sizeof best_type);
+    g_strlcpy(best_opts, opts, sizeof best_opts);
+  }
+  fclose(f);
+  if (!strcmp(best_type, "tmpfs") || !strcmp(best_type, "ramfs"))
+    return 1;
+  if (!strcmp(best_type, "overlay")) {
+    char *up = strstr(best_opts, "upperdir=");
+    if (up) {
+      up += 9;
+      up[strcspn(up, ",")] = '\0';
+      return in_ram(up, depth + 1);
+    }
+  }
+  return 0;
+}
+
+static long long meminfo(const char *key) {
+  char line[256];
+  long long v = -1;
+  size_t n = strlen(key);
+  FILE *f = fopen("/proc/meminfo", "re");
+  while (f && fgets(line, sizeof line, f))
+    if (!strncmp(line, key, n) && line[n] == ':') {
+      v = atoll(line + n + 1) * 1024;
+      break;
+    }
+  if (f)
+    fclose(f);
+  return v;
+}
+
+static long long room(const char *dir, int *ram) {
+  struct statvfs v;
+  char *real = realpath(dir, NULL);
+  long long have = -1;
+  *ram = 0;
+  if (real && statvfs(real, &v) == 0)
+    have = (long long)v.f_bavail * (long long)v.f_frsize;
+  if (real && in_ram(real, 0)) {
+    long long avail = meminfo("MemAvailable"), total = meminfo("MemTotal");
+    long long reserve = MAX(96LL * MB, total / 5), spare = avail - reserve;
+    *ram = 1;
+    if (avail >= 0 && (have < 0 || spare < have))
+      have = MAX(spare, 0);
+  }
+  free(real);
+  return have;
+}
+
+static long long unpacked_size(const char *file) {
+  struct archive *a = archive_read_new();
+  struct archive_entry *e;
+  long long total = 0;
+  int r;
+  archive_read_support_filter_all(a);
+  archive_read_support_format_all(a);
+  if (archive_read_open_filename(a, file, 65536) != ARCHIVE_OK) {
+    archive_read_free(a);
+    return -1;
+  }
+  while ((r = archive_read_next_header(a, &e)) == ARCHIVE_OK ||
+         r == ARCHIVE_WARN) {
+    if (archive_entry_size_is_set(e) && archive_entry_size(e) > 0)
+      total += archive_entry_size(e);
+    archive_read_data_skip(a);
+  }
+  if (r == ARCHIVE_FATAL)
+    total = -1;
+  archive_read_free(a);
+  return total;
+}
+
+static int fits(const char *dir, long long need, const char *what) {
+  int ram;
+  long long have = room(dir, &ram);
+  if (need < 0 || have < 0 || need + 8LL * MB <= have)
+    return 1;
+  if (ram)
+    status("%s needs %lld MB, but only %lld MB of memory is free for "
+           "files: Tiny Hat keeps them in memory",
+           what, (need + MB - 1) / MB, have / MB);
+  else
+    status("%s needs %lld MB, but only %lld MB is free on the disk", what,
+           (need + MB - 1) / MB, have / MB);
+  return 0;
+}
+
 static int unpack(const char *file, const char *into) {
   char *argv[] = {"bsdtar", "-xf", (char *)file, "-C", (char *)into, NULL};
   int st = 1;
   g_mkdir_with_parents(into, 0700);
+  {
+    char *base = g_path_get_basename(file), *what;
+    int ok;
+    what = g_strdup_printf("Unpacking %s", base);
+    ok = fits(into, unpacked_size(file), what);
+    g_free(what);
+    g_free(base);
+    if (!ok)
+      return 0;
+  }
   return g_spawn_sync(NULL, argv, NULL,
                       G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
                           G_SPAWN_STDERR_TO_DEV_NULL,
@@ -2326,8 +2449,13 @@ static char *install(const char *query, Candidate *c, const char *work) {
     return NULL;
   }
   {
-    curl_off_t size = remote_size(url);
-    if (size > (curl_off_t)plat->max) {
+    curl_off_t size = remote_size(url), lim = (curl_off_t)plat->max;
+    int ram;
+    long long have = room(work, &ram);
+    char *what;
+    if (!c->direct || !ext_in(name, " iso img "))
+      lim = MIN(lim, (curl_off_t)ARCHIVE_MAX);
+    if (size > lim) {
       status("Skipping %s: %lld MB is too large for %s", name,
              (long long)(size / MB), plat->name);
       g_free(url);
@@ -2335,8 +2463,19 @@ static char *install(const char *query, Candidate *c, const char *work) {
       g_free(file);
       return NULL;
     }
+    what = g_strdup_printf("Downloading %s", name);
+    if (size > 0 && !fits(work, size, what)) {
+      g_free(what);
+      g_free(url);
+      g_free(name);
+      g_free(file);
+      return NULL;
+    }
+    g_free(what);
+    if (have >= 0 && have - 8LL * MB < (long long)lim)
+      lim = (curl_off_t)MAX(have - 8LL * MB, 0);
+    s.max = (gsize)lim;
   }
-  s.max = plat->max;
   s.fp = fopen(file, "wb");
   if (!s.fp) {
     g_free(url);
@@ -2345,7 +2484,7 @@ static char *install(const char *query, Candidate *c, const char *work) {
     return NULL;
   }
   status("Downloading %s", name);
-  ok = fetch_limited(url, &s, (curl_off_t)plat->max);
+  ok = fetch_limited(url, &s, (curl_off_t)s.max);
   g_free(url);
   fclose(s.fp);
   if (!ok || looks_like_html(file)) {
