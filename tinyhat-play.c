@@ -2453,7 +2453,7 @@ static char *install(const char *query, Candidate *c, const char *work) {
     int ram;
     long long have = room(work, &ram);
     char *what;
-    if (!c->direct || !ext_in(name, " iso img "))
+    if (ram && (!c->direct || !ext_in(name, " iso img ")))
       lim = MIN(lim, (curl_off_t)ARCHIVE_MAX);
     if (size > lim) {
       status("Skipping %s: %lld MB is too large for %s", name,
