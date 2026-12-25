@@ -700,6 +700,126 @@ static char *dos_mount_cmd(const char *dir) {
                           : g_strdup_printf("mount c %s", dir);
 }
 
+static void args_add(GPtrArray *av, ...) {
+  va_list ap;
+  const char *arg;
+  va_start(ap, av);
+  while ((arg = va_arg(ap, const char *)))
+    g_ptr_array_add(av, g_strdup(arg));
+  va_end(ap);
+}
+
+static gboolean have_dos_helper(void) {
+  char *found = g_find_program_in_path("tinyhat-dosbox");
+  g_free(found);
+  return found != NULL;
+}
+
+static GPtrArray *dosbox_args(const char *dir, gboolean slow) {
+  GPtrArray *av = g_ptr_array_new_with_free_func(g_free);
+  char *ddir = dosbox_dir(), *mnt = dos_mount_cmd(dir);
+  args_add(av, "dosbox-x", "-noautoexec", "-fastlaunch", "-nopromptfolder",
+           "-defaultdir", ddir, "-set", "quit warning=false", NULL);
+  if (slow)
+    args_add(av, "-set", DOS_SLOW_CYCLES, NULL);
+  args_add(av, "-c", mnt, "-c", "c:", NULL);
+  g_free(mnt);
+  g_free(ddir);
+  return av;
+}
+
+static GPtrArray *dos_program_args(const char *path, gboolean slow) {
+  GPtrArray *av;
+  char *dir, *base;
+  if (have_dos_helper()) {
+    av = g_ptr_array_new_with_free_func(g_free);
+    args_add(av, "tinyhat-dosbox", path, NULL);
+    if (slow)
+      args_add(av, "-set", DOS_SLOW_CYCLES, NULL);
+    return av;
+  }
+  dir = g_path_get_dirname(path);
+  base = g_path_get_basename(path);
+  av = dosbox_args(dir, slow);
+  args_add(av, "-c", base, NULL);
+  g_free(base);
+  g_free(dir);
+  return av;
+}
+
+static GPtrArray *dos_setup_args(const char *setup) {
+  GPtrArray *av = dos_program_args(setup, FALSE);
+  if (!have_dos_helper())
+    args_add(av, "-c", "exit", NULL);
+  return av;
+}
+
+static GPtrArray *dos_prompt_args(const char *dir) {
+  GPtrArray *av;
+  if (!have_dos_helper())
+    return dosbox_args(dir, FALSE);
+  av = g_ptr_array_new_with_free_func(g_free);
+  args_add(av, "tinyhat-dosbox", dir, NULL);
+  return av;
+}
+
+static GPtrArray *dos_game_args(const char *rom) {
+  GPtrArray *av, *steps;
+  char *text = NULL;
+  gboolean mounts;
+  if (have_dos_helper())
+    return dos_program_args(rom, !turbo_on);
+  mounts = ext_in(rom, " bat ") &&
+           g_file_get_contents(rom, &text, NULL, NULL) &&
+           strstr(text, "imgmount ");
+  g_free(text);
+  if (mounts)
+    return dos_program_args(rom, !turbo_on);
+  steps = expand_bat(rom);
+  if (!steps->len) {
+    g_ptr_array_free(steps, TRUE);
+    return dos_program_args(rom, !turbo_on);
+  }
+  char *dir = g_path_get_dirname(((BatStep *)steps->pdata[0])->exe);
+  av = dosbox_args(dir, !turbo_on);
+  g_free(dir);
+  for (guint i = 0; i < steps->len; i++) {
+    BatStep *step = steps->pdata[i];
+    char *base = g_path_get_basename(step->exe);
+    char *line = step->args ? g_strdup_printf("%s %s", base, step->args)
+                            : g_strdup(base);
+    args_add(av, "-c", line, NULL);
+    g_free(line);
+    g_free(base);
+  }
+  args_add(av, "-c", "exit", NULL);
+  g_ptr_array_free(steps, TRUE);
+  return av;
+}
+
+static gboolean spawn_dos(GPtrArray *av, const char *dir, GPid *pid,
+                          GError **err) {
+  char **env = g_get_environ();
+  gboolean ok;
+  if (pid)
+    env = g_environ_setenv(env, "TINYHAT_DOS_ASK", "1", TRUE);
+  g_ptr_array_add(av, NULL);
+  ok =
+      g_spawn_async(dir, (char **)av->pdata, env,
+                    G_SPAWN_SEARCH_PATH | (pid ? G_SPAWN_DO_NOT_REAP_CHILD : 0),
+                    NULL, NULL, pid, err);
+  g_strfreev(env);
+  g_ptr_array_free(av, TRUE);
+  return ok;
+}
+
+static char *dos_setup_for(const char *rom) {
+  char *setup = find_dos_setup(rom);
+  if (setup && !strcmp(setup, rom))
+    g_clear_pointer(&setup, g_free);
+  return setup;
+}
+
 static gboolean spawn_game_run(const char *rom, gboolean run_setup,
                                GError **err) {
   char *argv[6];
@@ -721,117 +841,19 @@ static gboolean spawn_game_run(const char *rom, gboolean run_setup,
     g_free(dir);
     return ok;
   } else if (!strcmp(plat->launcher, "tinyhat-dosbox")) {
-    char *found = g_find_program_in_path("tinyhat-dosbox");
-    char *setup = run_setup ? find_dos_setup(rom) : NULL;
-    gboolean ok = FALSE;
-    if (setup && strcmp(setup, rom)) {
-      char *sdir = g_path_get_dirname(setup);
-      if (found) {
-        char *sav[] = {"tinyhat-dosbox", setup, NULL};
-        g_spawn_sync(sdir, sav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
-                     NULL, NULL, NULL);
-      } else {
-        char *sbase = g_path_get_basename(setup);
-        char *mnt = dos_mount_cmd(sdir);
-        char *ddir = dosbox_dir();
-        char *sav[] = {
-            "dosbox-x",    "-noautoexec", "-fastlaunch", "-nopromptfolder",
-            "-defaultdir", ddir,          "-set",        "quit warning=false",
-            "-c",          mnt,           "-c",          "c:",
-            "-c",          sbase,         "-c",          "exit",
-            NULL};
-        g_spawn_sync(sdir, sav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
-                     NULL, NULL, NULL);
-        g_free(ddir);
-        g_free(mnt);
-        g_free(sbase);
-      }
-      g_free(sdir);
-    }
-    g_free(setup);
-    if (found) {
-      char *rdir = g_path_get_dirname(rom);
-      char *rav[] = {"tinyhat-dosbox", (char *)rom, turbo_on ? NULL : "-set",
-                     DOS_SLOW_CYCLES, NULL};
-      ok = g_spawn_async(rdir, rav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
-                         err);
-      g_free(rdir);
-      g_free(found);
-      return ok;
-    }
-    char *text = NULL;
-    gboolean mounts = ext_in(rom, " bat ") &&
-                      g_file_get_contents(rom, &text, NULL, NULL) &&
-                      strstr(text, "imgmount ");
-    g_free(text);
-    if (mounts) {
-      char *rdir = g_path_get_dirname(rom), *rbase = g_path_get_basename(rom),
-           *mnt = dos_mount_cmd(rdir), *ddir = dosbox_dir();
-      char *rav[] = {"dosbox-x",
-                     "-noautoexec",
-                     "-fastlaunch",
-                     "-nopromptfolder",
-                     "-defaultdir",
-                     ddir,
-                     "-set",
-                     "quit warning=false",
-                     "-c",
-                     mnt,
-                     "-c",
-                     "c:",
-                     "-c",
-                     rbase,
-                     turbo_on ? NULL : "-set",
-                     DOS_SLOW_CYCLES,
-                     NULL};
-      ok = g_spawn_async(rdir, rav, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL,
-                         err);
-      g_free(ddir);
-      g_free(mnt);
-      g_free(rbase);
-      g_free(rdir);
-      return ok;
-    }
-    GPtrArray *steps = expand_bat(rom);
-    if (steps->len) {
-      BatStep *first = steps->pdata[0];
-      char *tdir = g_path_get_dirname(first->exe);
-      GPtrArray *av = g_ptr_array_new_with_free_func(g_free);
-      g_ptr_array_add(av, g_strdup("dosbox-x"));
-      g_ptr_array_add(av, g_strdup("-noautoexec"));
-      g_ptr_array_add(av, g_strdup("-fastlaunch"));
-      g_ptr_array_add(av, g_strdup("-nopromptfolder"));
-      g_ptr_array_add(av, g_strdup("-defaultdir"));
-      g_ptr_array_add(av, dosbox_dir());
-      g_ptr_array_add(av, g_strdup("-set"));
-      g_ptr_array_add(av, g_strdup("quit warning=false"));
-      if (!turbo_on) {
-        g_ptr_array_add(av, g_strdup("-set"));
-        g_ptr_array_add(av, g_strdup(DOS_SLOW_CYCLES));
-      }
-      g_ptr_array_add(av, g_strdup("-c"));
-      g_ptr_array_add(av, dos_mount_cmd(tdir));
-      g_ptr_array_add(av, g_strdup("-c"));
-      g_ptr_array_add(av, g_strdup("c:"));
-      for (guint s = 0; s < steps->len; s++) {
-        BatStep *step = steps->pdata[s];
-        char *tbase = g_path_get_basename(step->exe);
-        g_ptr_array_add(av, g_strdup("-c"));
-        g_ptr_array_add(av, step->args
-                                ? g_strdup_printf("%s %s", tbase, step->args)
-                                : g_strdup(tbase));
-        g_free(tbase);
-      }
-      g_ptr_array_add(av, g_strdup("-c"));
-      g_ptr_array_add(av, g_strdup("exit"));
+    char *dir = g_path_get_dirname(rom);
+    char *setup = run_setup ? dos_setup_for(rom) : NULL;
+    gboolean ok;
+    if (setup) {
+      GPtrArray *av = dos_setup_args(setup);
       g_ptr_array_add(av, NULL);
-      ok = g_spawn_async(tdir, (char **)av->pdata, NULL, G_SPAWN_SEARCH_PATH,
-                         NULL, NULL, NULL, err);
+      g_spawn_sync(dir, (char **)av->pdata, NULL, G_SPAWN_SEARCH_PATH, NULL,
+                   NULL, NULL, NULL, NULL, NULL);
       g_ptr_array_free(av, TRUE);
-      g_free(tdir);
+      g_free(setup);
     }
-    g_ptr_array_free(steps, TRUE);
-    g_free(found);
+    ok = spawn_dos(dos_game_args(rom), dir, NULL, err);
+    g_free(dir);
     return ok;
   } else {
     argv[0] = (char *)plat->launcher;
@@ -889,6 +911,214 @@ static void notify(const char *summary, const char *body) {
   g_object_unref(bus);
 }
 
+#define DOS_QUICK_SECONDS 5
+#define DOS_WATCH_SECONDS 40
+#define DOS_QUIT_AT_ONCE 3
+
+typedef struct {
+  char *rom, *dir, *name;
+  gint64 started;
+  guint hide, watch;
+} DosRun;
+
+static void dos_run(DosRun *r, gboolean run_setup);
+
+static void dos_run_free(DosRun *r) {
+  g_free(r->rom);
+  g_free(r->dir);
+  g_free(r->name);
+  g_free(r);
+}
+
+static void dos_failed(DosRun *r, GError *err) {
+  char *m = g_strdup_printf("Could not start DOSBox-X: %s", err->message);
+  gtk_label_set_text(GTK_LABEL(statuslbl), m);
+  g_free(m);
+  g_error_free(err);
+  dos_run_free(r);
+  gtk_widget_set_visible(win, TRUE);
+  set_controls(TRUE);
+}
+
+static gboolean dos_hide(gpointer data) {
+  DosRun *r = data;
+  r->hide = 0;
+  gtk_widget_set_visible(win, FALSE);
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean dos_keeps_running(gpointer data) {
+  DosRun *r = data;
+  r->watch = 0;
+  close_window(GTK_WINDOW(win));
+  return G_SOURCE_REMOVE;
+}
+
+typedef enum { DOS_CLOSE, DOS_AGAIN, DOS_PROMPT } DosChoice;
+
+static void dos_choose(GtkWidget *dlg, DosChoice choice) {
+  DosRun *r = g_object_steal_data(G_OBJECT(dlg), "run");
+  GError *err = NULL;
+  if (!r)
+    return;
+  close_window(GTK_WINDOW(dlg));
+  if (choice == DOS_PROMPT) {
+    if (!spawn_dos(dos_prompt_args(r->dir), r->dir, NULL, &err)) {
+      dos_failed(r, err);
+      return;
+    }
+    dos_run_free(r);
+    close_window(GTK_WINDOW(win));
+    return;
+  }
+  gtk_window_present(GTK_WINDOW(win));
+  if (choice == DOS_AGAIN) {
+    dos_run(r, TRUE);
+    return;
+  }
+  dos_run_free(r);
+  set_controls(TRUE);
+}
+
+static void on_dos_button(GtkButton *b, gpointer choice) {
+  dos_choose(GTK_WIDGET(gtk_widget_get_root(GTK_WIDGET(b))),
+             GPOINTER_TO_INT(choice));
+}
+
+static gboolean on_dos_close(GtkWindow *dlg, gpointer data) {
+  (void)data;
+  dos_choose(GTK_WIDGET(dlg), DOS_CLOSE);
+  return TRUE;
+}
+
+static gboolean on_dos_key(GtkEventControllerKey *k, guint keyval, guint code,
+                           GdkModifierType state, gpointer dlg) {
+  (void)k;
+  (void)code;
+  (void)state;
+  if (keyval != GDK_KEY_Escape)
+    return FALSE;
+  dos_choose(dlg, DOS_CLOSE);
+  return TRUE;
+}
+
+static GtkWidget *dos_button(GtkWidget *box, const char *label,
+                             DosChoice choice) {
+  GtkWidget *b = gtk_button_new_with_label(label);
+  g_signal_connect(b, "clicked", G_CALLBACK(on_dos_button),
+                   GINT_TO_POINTER(choice));
+  gtk_box_append(GTK_BOX(box), b);
+  return b;
+}
+
+static void dos_ask(DosRun *r) {
+  char *setup = dos_setup_for(r->rom);
+  char *m = g_strdup_printf("%s did not keep running", r->name);
+  char *text = g_strdup_printf(
+      "%s.\n\n%s", m,
+      setup ? "Other sound or graphics settings may help, or there may be "
+              "another program in the same folder that starts the game."
+            : "There may be another program in the same folder that starts the "
+              "game.");
+  GtkWidget *dlg = gtk_window_new();
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+  GtkWidget *label = gtk_label_new(text), *again;
+  GtkEventController *keys = gtk_event_controller_key_new();
+  gtk_window_set_title(GTK_WINDOW(dlg), "Homebrew Search");
+  gtk_window_set_resizable(GTK_WINDOW(dlg), FALSE);
+  gtk_widget_set_margin_top(box, 16);
+  gtk_widget_set_margin_bottom(box, 16);
+  gtk_widget_set_margin_start(box, 16);
+  gtk_widget_set_margin_end(box, 16);
+  gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+  gtk_label_set_max_width_chars(GTK_LABEL(label), 40);
+  gtk_label_set_xalign(GTK_LABEL(label), 0);
+  gtk_widget_set_margin_bottom(label, 8);
+  gtk_box_append(GTK_BOX(box), label);
+  again = dos_button(box,
+                     setup ? "Try running the setup + game again" : "Try again",
+                     DOS_AGAIN);
+  dos_button(box, "DOS Prompt", DOS_PROMPT);
+  dos_button(box, "Close", DOS_CLOSE);
+  gtk_window_set_child(GTK_WINDOW(dlg), box);
+  gtk_window_set_default_widget(GTK_WINDOW(dlg), again);
+  gtk_window_set_focus(GTK_WINDOW(dlg), again);
+  g_object_set_data(G_OBJECT(dlg), "run", r);
+  g_signal_connect(dlg, "close-request", G_CALLBACK(on_dos_close), NULL);
+  g_signal_connect(keys, "key-pressed", G_CALLBACK(on_dos_key), dlg);
+  gtk_widget_add_controller(dlg, keys);
+  gtk_label_set_text(GTK_LABEL(statuslbl), m);
+  gtk_widget_set_visible(win, FALSE);
+  gtk_window_present(GTK_WINDOW(dlg));
+  g_free(text);
+  g_free(m);
+  g_free(setup);
+}
+
+static void dos_game_exited(GPid pid, int status, gpointer data) {
+  DosRun *r = data;
+  gboolean quick =
+      have_dos_helper()
+          ? WIFEXITED(status) && WEXITSTATUS(status) == DOS_QUIT_AT_ONCE
+          : g_get_monotonic_time() - r->started <
+                DOS_QUICK_SECONDS * G_USEC_PER_SEC;
+  g_spawn_close_pid(pid);
+  g_clear_handle_id(&r->hide, g_source_remove);
+  g_clear_handle_id(&r->watch, g_source_remove);
+  if (quick) {
+    dos_ask(r);
+    return;
+  }
+  dos_run_free(r);
+  close_window(GTK_WINDOW(win));
+}
+
+static void dos_start(DosRun *r, gboolean after_setup) {
+  GError *err = NULL;
+  GPid pid;
+  char *m = g_strdup_printf(
+      after_setup ? "Setup is done, starting %s" : "Starting %s", r->name);
+  gtk_label_set_text(GTK_LABEL(statuslbl), m);
+  notify(m, "DOS game");
+  g_free(m);
+  if (!spawn_dos(dos_game_args(r->rom), r->dir, &pid, &err)) {
+    dos_failed(r, err);
+    return;
+  }
+  note_played(r->rom);
+  r->started = g_get_monotonic_time();
+  r->hide = g_timeout_add(after_setup ? 2000 : 0, dos_hide, r);
+  r->watch = g_timeout_add_seconds(DOS_WATCH_SECONDS, dos_keeps_running, r);
+  g_child_watch_add(pid, dos_game_exited, r);
+}
+
+static void dos_setup_exited(GPid pid, int status, gpointer data) {
+  (void)status;
+  g_spawn_close_pid(pid);
+  dos_start(data, TRUE);
+}
+
+static void dos_run(DosRun *r, gboolean run_setup) {
+  char *setup = run_setup ? dos_setup_for(r->rom) : NULL;
+  GError *err = NULL;
+  GPid pid;
+  set_controls(FALSE);
+  if (!setup) {
+    dos_start(r, FALSE);
+    return;
+  }
+  char *base = g_path_get_basename(setup);
+  char *m = g_strdup_printf("Running %s, the game starts afterwards", base);
+  gtk_label_set_text(GTK_LABEL(statuslbl), m);
+  g_free(m);
+  g_free(base);
+  if (spawn_dos(dos_setup_args(setup), r->dir, &pid, &err))
+    g_child_watch_add(pid, dos_setup_exited, r);
+  else
+    dos_failed(r, err);
+  g_free(setup);
+}
+
 static void launch_free(Launch *l) {
   if (!l)
     return;
@@ -905,6 +1135,19 @@ static gboolean launch_idle(gpointer data) {
   if (!l || !l->rom) {
     launch_free(l);
     set_controls(TRUE);
+    return G_SOURCE_REMOVE;
+  }
+  if (!strcmp(plat->launcher, "tinyhat-dosbox")) {
+    DosRun *r = g_new0(DosRun, 1);
+    r->rom = g_strdup(l->rom);
+    r->dir = g_path_get_dirname(l->rom);
+    r->name = g_path_get_basename(l->rom);
+    if (l->query)
+      index_add(l->query, l->rom, plat);
+    if (l->query && l->search_results && l->search_results->len)
+      search_cache_save(l->query, l->search_results);
+    dos_run(r, l->run_setup);
+    launch_free(l);
     return G_SOURCE_REMOVE;
   }
   if (spawn_game(l->rom, l->run_setup, &err)) {
