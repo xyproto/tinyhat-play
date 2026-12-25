@@ -1920,6 +1920,41 @@ static void import_roms(GPtrArray *all) {
   g_hash_table_unref(known);
 }
 
+static void apply_homebrew_plays(GPtrArray *all) {
+  char *path = g_build_filename(g_get_user_data_dir(), "tinyhat",
+                                "homebrew-played", NULL);
+  char *text = NULL;
+  if (g_file_get_contents(path, &text, NULL, NULL)) {
+    char **lines = g_strsplit(text, "\n", -1);
+    for (guint i = 0; i < all->len; i++) {
+      game *g = g_ptr_array_index(all, i);
+      const rom_platform *p = rom_platform_of(g->platform);
+      if (g->catalog || !g->exe || !*g->exe)
+        continue;
+      char *box = p && g->rom ? rom_box(p, g->exe) : NULL;
+      gint64 last = g->last;
+      for (char **l = lines; *l; l++) {
+        char *rom = NULL;
+        gint64 when = g_ascii_strtoll(*l, &rom, 10);
+        if (*rom++ != '\t' || when <= last)
+          continue;
+        char *other = box ? rom_box(p, rom) : NULL;
+        if (strcmp(rom, g->exe) == 0 || (box && g_strcmp0(box, other) == 0))
+          last = when;
+        g_free(other);
+      }
+      if (last != g->last) {
+        g->last = last;
+        save_game(g);
+      }
+      g_free(box);
+    }
+    g_strfreev(lines);
+  }
+  g_free(text);
+  g_free(path);
+}
+
 static void load_games(void) {
   if (games)
     g_ptr_array_free(games, TRUE);
@@ -1941,6 +1976,7 @@ static void load_games(void) {
   }
   g_free(dir);
   import_roms(all);
+  apply_homebrew_plays(all);
   GHashTable *gone_catalog = missing_catalog_games(all);
   for (guint i = 0; i < all->len; i++) {
     game *g = g_ptr_array_index(all, i);
@@ -3805,8 +3841,9 @@ static char *play_time(game *g) {
     amount = g_strdup_printf("%" G_GINT64_FORMAT " h %" G_GINT64_FORMAT " min",
                              m / 60, m % 60);
   when = g->last > 0 ? last_played(g->last) : g_strdup("");
-  s = *when ? g_strdup_printf("%s · %s", amount, when)
-            : g_strdup_printf("Played %s", amount);
+  s = g->played <= 0 ? g_strstrip(g_strdup_printf("Played %s", when))
+      : *when        ? g_strdup_printf("%s · %s", amount, when)
+                     : g_strdup_printf("Played %s", amount);
   g_free(amount);
   g_free(when);
   return s;

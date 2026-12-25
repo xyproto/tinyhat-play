@@ -842,8 +842,34 @@ static gboolean spawn_game_run(const char *rom, gboolean run_setup,
                        err);
 }
 
+static void note_played(const char *rom) {
+  char *dir = g_build_filename(g_get_user_data_dir(), "tinyhat", NULL);
+  char *path = g_build_filename(dir, "homebrew-played", NULL), *text = NULL;
+  GString *out = g_string_new(NULL);
+  g_string_printf(out, "%" G_GINT64_FORMAT "\t%s\n",
+                  g_get_real_time() / G_USEC_PER_SEC, rom);
+  if (g_file_get_contents(path, &text, NULL, NULL)) {
+    char **lines = g_strsplit(text, "\n", -1);
+    for (char **l = lines; *l; l++) {
+      char *tab = strchr(*l, '\t');
+      if (tab && strcmp(tab + 1, rom))
+        g_string_append_printf(out, "%s\n", *l);
+    }
+    g_strfreev(lines);
+  }
+  g_mkdir_with_parents(dir, 0755);
+  g_file_set_contents(path, out->str, (gssize)out->len, NULL);
+  g_string_free(out, TRUE);
+  g_free(text);
+  g_free(path);
+  g_free(dir);
+}
+
 static gboolean spawn_game(const char *rom, gboolean run_setup, GError **err) {
-  return spawn_game_run(rom, run_setup, err);
+  if (!spawn_game_run(rom, run_setup, err))
+    return FALSE;
+  note_played(rom);
+  return TRUE;
 }
 
 static void notify(const char *summary, const char *body) {
@@ -2195,8 +2221,8 @@ static int in_ram(const char *path, int depth) {
         sscanf(dash + 3, "%63s %*s %2047s", type, opts) != 2)
       continue;
     l = strlen(mp);
-    if (strncmp(path, mp, l) ||
-        (l > 1 && path[l] != '/' && path[l] != '\0') || l < best)
+    if (strncmp(path, mp, l) || (l > 1 && path[l] != '/' && path[l] != '\0') ||
+        l < best)
       continue;
     best = l;
     g_strlcpy(best_type, type, sizeof best_type);
