@@ -796,7 +796,7 @@ static void set_env(GSubprocessLauncher *l, game *g, const char *overrides) {
   char *result = g_build_filename(g->dir, "last-run.txt", NULL);
   g_subprocess_launcher_setenv(l, "TINYHAT_GAMES_RESULT", result, TRUE);
   g_free(result);
-  const char *padkeys = catalog_padkeys(g->catalog);
+  const char *padkeys = catalog_padkeys(g->catalog ? g->catalog : g->name);
   if (padkeys)
     g_subprocess_launcher_setenv(l, "TINYHAT_PAD_KEYS", padkeys, TRUE);
   const char *base =
