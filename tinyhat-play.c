@@ -1,3 +1,4 @@
+#include "library.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <ctype.h>
@@ -254,13 +255,6 @@ static int match_score(const char *query, const char *name) {
   return 0;
 }
 
-static char *index_path(void) {
-  char *c = cache_dir();
-  char *p = g_build_filename(c, "index", NULL);
-  g_free(c);
-  return p;
-}
-
 static char *index_key(const char *query, const Platform *p) {
   char nq[256];
   norm(query, nq, sizeof(nq));
@@ -273,39 +267,25 @@ static void dos_scan(const char *dir, int depth, const char *game,
                      const char *query, char **best, int *best_rank,
                      int *best_depth);
 
+static gboolean regular_file(const char *path) {
+  return g_file_test(path, G_FILE_TEST_IS_REGULAR);
+}
+
+static gboolean dos_program(const char *path) {
+  return regular_file(path) && dos_file_ok(path);
+}
+
 static char *index_lookup(const char *query, const Platform *p) {
-  char *key = index_key(query, p), *path = index_path(), *data = NULL,
-       *found = NULL;
-  if (g_file_get_contents(path, &data, NULL, NULL)) {
-    char **lines = g_strsplit(data, "\n", -1);
-    for (int i = 0; lines[i] && !found; i++) {
-      char *tab = strchr(lines[i], '\t');
-      if (!tab)
-        continue;
-      *tab = '\0';
-      if (!strcmp(lines[i], key) &&
-          g_file_test(tab + 1, G_FILE_TEST_IS_REGULAR) &&
-          (strcmp(p->dir, "dos") || dos_file_ok(tab + 1)))
-        found = g_strdup(tab + 1);
-    }
-    g_strfreev(lines);
-    g_free(data);
-  }
-  g_free(path);
+  char *key = index_key(query, p);
+  char *found = library_search_find(key, strcmp(p->dir, "dos") ? regular_file
+                                                               : dos_program);
   g_free(key);
   return found;
 }
 
 static void index_add(const char *query, const char *rom, const Platform *p) {
-  char *key = index_key(query, p), *c = cache_dir(), *path = index_path();
-  FILE *f;
-  g_mkdir_with_parents(c, 0755);
-  if (key[0] && (f = fopen(path, "a"))) {
-    fprintf(f, "%s\t%s\n", key, rom);
-    fclose(f);
-  }
-  g_free(c);
-  g_free(path);
+  char *key = index_key(query, p);
+  library_search_add(key, rom);
   g_free(key);
 }
 
@@ -865,26 +845,7 @@ static gboolean spawn_game_run(const char *rom, gboolean run_setup,
 }
 
 static void note_played(const char *rom) {
-  char *dir = g_build_filename(g_get_user_data_dir(), "tinyhat", NULL);
-  char *path = g_build_filename(dir, "homebrew-played", NULL), *text = NULL;
-  GString *out = g_string_new(NULL);
-  g_string_printf(out, "%" G_GINT64_FORMAT "\t%s\n",
-                  g_get_real_time() / G_USEC_PER_SEC, rom);
-  if (g_file_get_contents(path, &text, NULL, NULL)) {
-    char **lines = g_strsplit(text, "\n", -1);
-    for (char **l = lines; *l; l++) {
-      char *tab = strchr(*l, '\t');
-      if (tab && strcmp(tab + 1, rom))
-        g_string_append_printf(out, "%s\n", *l);
-    }
-    g_strfreev(lines);
-  }
-  g_mkdir_with_parents(dir, 0755);
-  g_file_set_contents(path, out->str, (gssize)out->len, NULL);
-  g_string_free(out, TRUE);
-  g_free(text);
-  g_free(path);
-  g_free(dir);
+  library_played(rom, g_get_real_time() / G_USEC_PER_SEC, 0);
 }
 
 static gboolean spawn_game(const char *rom, gboolean run_setup, GError **err) {
@@ -3493,26 +3454,27 @@ static gint downloaded_cmp(gconstpointer a, gconstpointer b) {
   return g_ascii_strcasecmp(x->label, y->label);
 }
 
+typedef struct {
+  GPtrArray *games;
+  GHashTable *seen;
+} DownloadedList;
+
+static void downloaded_search(const char *key, const char *path,
+                              gpointer data) {
+  DownloadedList *l = data;
+  const char *slash = strchr(key, '/');
+  for (size_t i = 0; slash && i < G_N_ELEMENTS(platforms); i++)
+    if (strlen(platforms[i].dir) == (size_t)(slash - key) &&
+        !strncmp(platforms[i].dir, key, (size_t)(slash - key)) &&
+        available(&platforms[i]))
+      downloaded_add(l->games, l->seen, path, &platforms[i]);
+}
+
 static GPtrArray *downloaded_games(void) {
   GPtrArray *games = g_ptr_array_new_with_free_func(downloaded_free);
   GHashTable *seen =
       g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-  char *path = index_path(), *data = NULL;
-  if (g_file_get_contents(path, &data, NULL, NULL)) {
-    char **lines = g_strsplit(data, "\n", -1);
-    for (int i = 0; lines[i]; i++) {
-      char *tab = strchr(lines[i], '\t'), *slash;
-      if (!tab || !(slash = strchr(lines[i], '/')) || slash > tab)
-        continue;
-      *slash = '\0';
-      for (size_t j = 0; j < G_N_ELEMENTS(platforms); j++)
-        if (!strcmp(platforms[j].dir, lines[i]) && available(&platforms[j]))
-          downloaded_add(games, seen, tab + 1, &platforms[j]);
-    }
-    g_strfreev(lines);
-    g_free(data);
-  }
-  g_free(path);
+  library_search_each(downloaded_search, &(DownloadedList){games, seen});
   for (size_t i = 0; i < G_N_ELEMENTS(platforms); i++) {
     const Platform *p = &platforms[i];
     char *dir = rom_dir_for(p);

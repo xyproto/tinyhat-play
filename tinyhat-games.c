@@ -1,3 +1,4 @@
+#include "library.h"
 #include <dlfcn.h>
 #include <glib/gstdio.h>
 #include <gtk/gtk.h>
@@ -143,6 +144,8 @@ static gboolean is_x86_64(void) {
 }
 
 static void game_free(game *g) {
+  if (!g)
+    return;
   g_free(g->id);
   g_free(g->dir);
   g_free(g->name);
@@ -166,39 +169,31 @@ static void step_free(step *s) {
 }
 
 static gboolean save_game(game *g) {
-  GKeyFile *k = g_key_file_new();
-  g_key_file_set_string(k, "Game", "Name", g->name);
-  g_key_file_set_string(k, "Game", "Exe", g->exe ? g->exe : "");
-  g_key_file_set_string(k, "Game", "Args", g->args ? g->args : "");
-  g_key_file_set_string(k, "Game", "Desktop", g->desktop ? g->desktop : "");
-  g_key_file_set_boolean(k, "Game", "CncDdraw", g->cnc);
-  g_key_file_set_string(k, "Game", "Runner",
-                        g->catalog ? "catalog"
-                        : g->rom   ? "rom"
-                                   : "wine");
-  if (g->catalog)
-    g_key_file_set_string(k, "Game", "Catalog", g->catalog);
-  if (g->catalog || g->platform)
-    g_key_file_set_string(k, "Game", "Platform",
-                          g->platform ? g->platform : "");
-  g_key_file_set_boolean(k, "Game", "Network", g->net);
-  g_key_file_set_boolean(k, "Game", "Sandbox", g->sandbox);
-  g_key_file_set_int64(k, "Game", "LastPlayed", g->last);
-  g_key_file_set_int64(k, "Game", "PlaySeconds", g->played);
-  g_key_file_set_boolean(k, "Game", "Favorite", g->favorite);
-  char *path = g_build_filename(g->dir, "game.ini", NULL);
-  GError *err = NULL;
-  gboolean ok = g_key_file_save_to_file(k, path, &err);
-  if (!ok) {
-    alert("Could not save the game settings", err->message);
-    g_error_free(err);
-  }
-  g_free(path);
-  g_key_file_unref(k);
+  library_entry e = {
+      .id = g->id,
+      .name = g->name,
+      .exe = g->exe,
+      .args = g->args,
+      .desktop = g->desktop,
+      .runner = g->catalog ? "catalog"
+                : g->rom   ? "rom"
+                           : "wine",
+      .catalog = g->catalog,
+      .platform = g->platform,
+      .cnc = g->cnc,
+      .network = g->net,
+      .sandbox = g->sandbox,
+      .favorite = g->favorite,
+      .last_played = g->last,
+      .play_seconds = g->played,
+  };
+  gboolean ok = library_entry_save(&e);
+  if (!ok)
+    alert("Could not save the game settings", NULL);
   return ok;
 }
 
-static game *load_game(const char *dir, const char *id) {
+static game *load_ini(const char *dir, const char *id) {
   char *path = g_build_filename(dir, id, "game.ini", NULL);
   GKeyFile *k = g_key_file_new();
   game *g = NULL;
@@ -231,6 +226,35 @@ static game *load_game(const char *dir, const char *id) {
   }
   g_key_file_unref(k);
   g_free(path);
+  return g;
+}
+
+static game *load_game(const char *dir, const char *id) {
+  library_entry *e = library_entry_load(id);
+  if (!e) {
+    game *old = load_ini(dir, id);
+    if (old)
+      save_game(old);
+    return old;
+  }
+  game *g = g_new0(game, 1);
+  g->id = g_strdup(id);
+  g->dir = g_build_filename(dir, id, NULL);
+  g->name = g_strdup(e->name ? e->name : id);
+  g->exe = g_strdup(e->exe ? e->exe : "");
+  g->args = g_strdup(e->args ? e->args : "");
+  g->desktop = g_strdup(e->desktop ? e->desktop : "");
+  g->cnc = e->cnc;
+  g->rom = g_strcmp0(e->runner, "rom") == 0;
+  if (g_strcmp0(e->runner, "catalog") == 0)
+    g->catalog = g_strdup(e->catalog);
+  g->platform = g_strdup(e->platform);
+  g->net = e->network;
+  g->sandbox = e->sandbox;
+  g->last = e->last_played;
+  g->played = e->play_seconds;
+  g->favorite = e->favorite;
+  library_entry_free(e);
   return g;
 }
 
@@ -1823,30 +1847,18 @@ static char *title_case(const char *s) {
   return t;
 }
 
-static void found_in_index(GPtrArray *found) {
-  char *path =
-      g_build_filename(g_get_user_cache_dir(), "tinyhat-play", "index", NULL);
-  char *text = NULL;
-  if (g_file_get_contents(path, &text, NULL, NULL)) {
-    char **lines = g_strsplit(text, "\n", -1);
-    for (char **l = lines; *l; l++) {
-      char *tab = strchr(*l, '\t'), *slash = strchr(*l, '/');
-      if (!tab || !slash || slash > tab)
-        continue;
-      char *plat = g_strndup(*l, (gsize)(slash - *l));
-      if (rom_platform_of(plat) &&
-          g_file_test(tab + 1, G_FILE_TEST_IS_REGULAR)) {
-        *tab = '\0';
-        char *name = rom_platform_of(plat)->exts ? NULL : title_case(slash + 1);
-        add_found(found, plat, tab + 1, name && *name ? name : NULL);
-        g_free(name);
-      }
-      g_free(plat);
-    }
-    g_strfreev(lines);
+static void found_search(const char *key, const char *path, gpointer found) {
+  const char *slash = strchr(key, '/');
+  if (!slash)
+    return;
+  char *plat = g_strndup(key, (gsize)(slash - key));
+  const rom_platform *p = rom_platform_of(plat);
+  if (p && g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
+    char *name = p->exts ? NULL : title_case(slash + 1);
+    add_found(found, plat, path, name && *name ? name : NULL);
+    g_free(name);
   }
-  g_free(text);
-  g_free(path);
+  g_free(plat);
 }
 
 static void found_in_roms(GPtrArray *found) {
@@ -1887,7 +1899,7 @@ static void import_roms(GPtrArray *all) {
   }
   catalog_paths(known);
   GPtrArray *found = g_ptr_array_new_with_free_func(g_free);
-  found_in_index(found);
+  library_search_each(found_search, found);
   found_in_roms(found);
   for (guint i = 0; i + 2 < found->len; i += 3) {
     const char *plat = g_ptr_array_index(found, i),
@@ -1920,39 +1932,25 @@ static void import_roms(GPtrArray *all) {
   g_hash_table_unref(known);
 }
 
-static void apply_homebrew_plays(GPtrArray *all) {
-  char *path = g_build_filename(g_get_user_data_dir(), "tinyhat",
-                                "homebrew-played", NULL);
-  char *text = NULL;
-  if (g_file_get_contents(path, &text, NULL, NULL)) {
-    char **lines = g_strsplit(text, "\n", -1);
-    for (guint i = 0; i < all->len; i++) {
-      game *g = g_ptr_array_index(all, i);
-      const rom_platform *p = rom_platform_of(g->platform);
-      if (g->catalog || !g->exe || !*g->exe)
-        continue;
-      char *box = p && g->rom ? rom_box(p, g->exe) : NULL;
-      gint64 last = g->last;
-      for (char **l = lines; *l; l++) {
-        char *rom = NULL;
-        gint64 when = g_ascii_strtoll(*l, &rom, 10);
-        if (*rom++ != '\t' || when <= last)
-          continue;
-        char *other = box ? rom_box(p, rom) : NULL;
-        if (strcmp(rom, g->exe) == 0 || (box && g_strcmp0(box, other) == 0))
-          last = when;
-        g_free(other);
-      }
-      if (last != g->last) {
-        g->last = last;
-        save_game(g);
-      }
+static void apply_play(const char *rom, gint64 when, gpointer data) {
+  GPtrArray *all = data;
+  for (guint i = 0; i < all->len; i++) {
+    game *g = g_ptr_array_index(all, i);
+    const rom_platform *p = rom_platform_of(g->platform);
+    if (g->catalog || !g->exe || !*g->exe || when <= g->last)
+      continue;
+    gboolean same = strcmp(rom, g->exe) == 0;
+    if (!same && p && g->rom) {
+      char *box = rom_box(p, g->exe), *other = rom_box(p, rom);
+      same = box && g_strcmp0(box, other) == 0;
       g_free(box);
+      g_free(other);
     }
-    g_strfreev(lines);
+    if (same) {
+      g->last = when;
+      save_game(g);
+    }
   }
-  g_free(text);
-  g_free(path);
 }
 
 static void load_games(void) {
@@ -1965,18 +1963,26 @@ static void load_games(void) {
   GPtrArray *all = g_ptr_array_new();
   char *dir = data_dir();
   GDir *d = g_dir_open(dir, 0, NULL);
-  if (d) {
-    const char *e;
-    while ((e = g_dir_read_name(d))) {
-      game *g = load_game(dir, e);
-      if (g)
-        g_ptr_array_add(all, g);
-    }
+  const char *n;
+  while (d && (n = g_dir_read_name(d)))
+    game_free(load_game(dir, n));
+  if (d)
     g_dir_close(d);
+  GPtrArray *ids = library_entry_ids();
+  for (guint i = 0; i < ids->len; i++) {
+    game *g = load_game(dir, g_ptr_array_index(ids, i));
+    if (g && !g->rom && !g->catalog &&
+        !g_file_test(g->dir, G_FILE_TEST_IS_DIR)) {
+      library_entry_remove(g->id);
+      game_free(g);
+    } else if (g) {
+      g_ptr_array_add(all, g);
+    }
   }
+  g_ptr_array_free(ids, TRUE);
   g_free(dir);
   import_roms(all);
-  apply_homebrew_plays(all);
+  library_played_each(apply_play, all);
   GHashTable *gone_catalog = missing_catalog_games(all);
   for (guint i = 0; i < all->len; i++) {
     game *g = g_ptr_array_index(all, i);
@@ -1989,6 +1995,7 @@ static void load_games(void) {
         g_subprocess_wait(p, NULL, NULL);
         g_object_unref(p);
       }
+      library_entry_remove(g->id);
       game_free(g);
       continue;
     }
@@ -2105,6 +2112,7 @@ static void discard_game(game *g) {
       g_object_unref(p);
     }
   }
+  library_entry_remove(g->id);
   g_ptr_array_remove(games, g);
 }
 
@@ -3494,6 +3502,7 @@ static void forget_game(game *g) {
   if (!ok)
     return;
   remove_shortcut(g);
+  library_entry_remove(g->id);
   g_ptr_array_remove(games, g);
 }
 

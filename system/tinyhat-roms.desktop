@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ROM Browser
+GenericName=Games
+Comment=Find and play console and home computer games from ~/roms, SD cards and USB sticks, with a gamepad or the keyboard
+Keywords=roms;games;emulator;nes;snes;gameboy;gba;megadrive;genesis;c64;spectrum;gamepad;
+Icon=input-gaming
+Exec=tinyhat-roms
+Terminal=false
+Categories=Game;Emulator;
