@@ -117,9 +117,9 @@ sqlite3 *library_open(void) {
   if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK)
     return db;
   if (version() < 1) {
-    each_line(g_build_filename(g_get_user_cache_dir(), "tinyhat-play", "index",
-                               NULL),
-              import_search);
+    each_line(
+        g_build_filename(g_get_user_cache_dir(), "tinyhat-play", "index", NULL),
+        import_search);
     each_line(g_build_filename(g_get_user_data_dir(), "tinyhat",
                                "homebrew-played", NULL),
               import_play);
@@ -141,7 +141,7 @@ gboolean library_entry_save(const library_entry *e) {
       " play_seconds) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
   if (!s)
     return FALSE;
-  const char *texts[] = {e->id,     e->name,   e->exe,     e->args,
+  const char *texts[] = {e->id,      e->name,   e->exe,     e->args,
                          e->desktop, e->runner, e->catalog, e->platform};
   for (int i = 0; i < 8; i++)
     bind(s, i + 1, texts[i]);
@@ -156,10 +156,10 @@ gboolean library_entry_save(const library_entry *e) {
 
 library_entry *library_entry_load(const char *id) {
   library_entry *e = NULL;
-  sqlite3_stmt *s = prepare(
-      "SELECT name, exe, args, desktop, runner, catalog, platform, cnc,"
-      " network, sandbox, favorite, last_played, play_seconds"
-      " FROM entries WHERE id = ?");
+  sqlite3_stmt *s =
+      prepare("SELECT name, exe, args, desktop, runner, catalog, platform, cnc,"
+              " network, sandbox, favorite, last_played, play_seconds"
+              " FROM entries WHERE id = ?");
   if (!s)
     return NULL;
   bind(s, 1, id);
@@ -214,7 +214,8 @@ void library_entry_free(library_entry *e) {
 
 char *library_search_find(const char *key, gboolean (*usable)(const char *)) {
   char *found = NULL;
-  sqlite3_stmt *s = prepare("SELECT path FROM searches WHERE key = ? ORDER BY n");
+  sqlite3_stmt *s =
+      prepare("SELECT path FROM searches WHERE key = ? ORDER BY n");
   if (!s)
     return NULL;
   bind(s, 1, key);
@@ -379,9 +380,8 @@ void library_rom_played(const char *path, gint64 when, gint64 seconds) {
 }
 
 void library_rom_favorite(const char *path, gboolean favorite) {
-  sqlite3_stmt *s =
-      prepare("INSERT INTO plays(path, favorite) VALUES(?1, ?2)"
-              " ON CONFLICT(path) DO UPDATE SET favorite = ?2");
+  sqlite3_stmt *s = prepare("INSERT INTO plays(path, favorite) VALUES(?1, ?2)"
+                            " ON CONFLICT(path) DO UPDATE SET favorite = ?2");
   if (s) {
     bind(s, 1, path);
     sqlite3_bind_int(s, 2, favorite);

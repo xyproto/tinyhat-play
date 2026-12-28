@@ -228,9 +228,9 @@ static void update_status(void) {
                       : "Enter  Play    Esc  %s    F2  Favourite%s    Type to "
                         "search",
               back,
-              g && g->n > 1 && !inside ? (has_pad ? "    Select  Versions"
-                                                  : "    F3  Versions")
-                                       : "")
+              g && g->n > 1 && !inside
+                  ? (has_pad ? "    Select  Versions" : "    F3  Versions")
+                  : "")
         : g_strdup_printf(has_pad ? "A  %s" : "Esc  %s", back);
   gtk_label_set_text(GTK_LABEL(hints), h);
   g_free(h);
@@ -280,17 +280,15 @@ static void show_tab_button(void) {
   GtkWidget *b = gtk_widget_get_first_child(tabs);
   for (guint i = 0; b && i < tab_ids->len;
        i++, b = gtk_widget_get_next_sibling(b)) {
-    gboolean on =
-        !filter->len && !strcmp(g_ptr_array_index(tab_ids, i), tab);
+    gboolean on = !filter->len && !strcmp(g_ptr_array_index(tab_ids, i), tab);
     if (on)
       gtk_widget_add_css_class(b, "current");
     else
       gtk_widget_remove_css_class(b, "current");
     graphene_rect_t box;
-    if (on && gtk_widget_compute_bounds(b, tabs, &box) &&
-        box.size.width > 0) {
-      GtkAdjustment *a = gtk_scrolled_window_get_hadjustment(
-          GTK_SCROLLED_WINDOW(tabs_scroll));
+    if (on && gtk_widget_compute_bounds(b, tabs, &box) && box.size.width > 0) {
+      GtkAdjustment *a =
+          gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(tabs_scroll));
       gtk_adjustment_clamp_page(a, box.origin.x - 48,
                                 box.origin.x + box.size.width + 48);
     }
@@ -761,7 +759,8 @@ static void row_bind(GtkSignalListItemFactory *f, GtkListItem *item,
   GString *d = g_string_new(NULL);
   if (inside) {
     char *base = g_path_get_basename(r->path);
-    gtk_label_set_text(GTK_LABEL(title), *r->version ? r->version : "Unmarked version");
+    gtk_label_set_text(GTK_LABEL(title),
+                       *r->version ? r->version : "Unmarked version");
     g_string_append(d, base);
     g_free(base);
   } else {
@@ -962,8 +961,8 @@ static int offer(const char *dir) {
       bus ? g_dbus_connection_call_sync(
                 bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
                 "org.freedesktop.DBus", "NameHasOwner",
-                g_variant_new("(s)", "org.tinyhat.Roms"),
-                G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL)
+                g_variant_new("(s)", "org.tinyhat.Roms"), G_VARIANT_TYPE("(b)"),
+                G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL)
           : NULL;
   gboolean open = FALSE;
   if (owned)

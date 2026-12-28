@@ -8,26 +8,45 @@ static const struct {
   const char *tag, *text;
   int rank;
 } tags[] = {
-    {"W", "World", 0},           {"World", "World", 0},
-    {"U", "USA", 1},             {"USA", "USA", 1},
-    {"UE", "USA, Europe", 0},    {"JUE", "World", 0},
-    {"JU", "Japan, USA", 1},     {"E", "Europe", 2},
-    {"EU", "Europe", 2},         {"Europe", "Europe", 2},
-    {"UK", "UK", 3},             {"Australia", "Australia", 4},
-    {"A", "Australia", 4},       {"Canada", "Canada", 4},
-    {"G", "Germany", 10},        {"Germany", "Germany", 10},
-    {"F", "France", 10},         {"France", "France", 10},
-    {"S", "Spain", 10},          {"Spain", "Spain", 10},
-    {"I", "Italy", 10},          {"Italy", "Italy", 10},
-    {"Sweden", "Sweden", 10},    {"Netherlands", "Netherlands", 10},
-    {"J", "Japan", 20},          {"Japan", "Japan", 20},
-    {"K", "Korea", 21},          {"Korea", "Korea", 21},
-    {"B", "Brazil", 21},         {"Brazil", "Brazil", 21},
-    {"China", "China", 21},      {"Asia", "Asia", 21},
-    {"PD", "Public domain", 5},  {"Unl", "Unlicensed", 5},
-    {"Beta", "Beta", UNFINISHED}, {"Proto", "Prototype", UNFINISHED},
+    {"W", "World", 0},
+    {"World", "World", 0},
+    {"U", "USA", 1},
+    {"USA", "USA", 1},
+    {"UE", "USA, Europe", 0},
+    {"JUE", "World", 0},
+    {"JU", "Japan, USA", 1},
+    {"E", "Europe", 2},
+    {"EU", "Europe", 2},
+    {"Europe", "Europe", 2},
+    {"UK", "UK", 3},
+    {"Australia", "Australia", 4},
+    {"A", "Australia", 4},
+    {"Canada", "Canada", 4},
+    {"G", "Germany", 10},
+    {"Germany", "Germany", 10},
+    {"F", "France", 10},
+    {"France", "France", 10},
+    {"S", "Spain", 10},
+    {"Spain", "Spain", 10},
+    {"I", "Italy", 10},
+    {"Italy", "Italy", 10},
+    {"Sweden", "Sweden", 10},
+    {"Netherlands", "Netherlands", 10},
+    {"J", "Japan", 20},
+    {"Japan", "Japan", 20},
+    {"K", "Korea", 21},
+    {"Korea", "Korea", 21},
+    {"B", "Brazil", 21},
+    {"Brazil", "Brazil", 21},
+    {"China", "China", 21},
+    {"Asia", "Asia", 21},
+    {"PD", "Public domain", 5},
+    {"Unl", "Unlicensed", 5},
+    {"Beta", "Beta", UNFINISHED},
+    {"Proto", "Prototype", UNFINISHED},
     {"Prototype", "Prototype", UNFINISHED},
-    {"Demo", "Demo", UNFINISHED}, {"Sample", "Sample", UNFINISHED},
+    {"Demo", "Demo", UNFINISHED},
+    {"Sample", "Sample", UNFINISHED},
     {"Hack", "Changed", CHANGED},
 };
 
@@ -90,8 +109,8 @@ const char *rom_platform_of_file(const char *path) {
       found = platforms[i].plat;
   if (!found && !strcmp(ext, "tap"))
     found = c64_tape(path) ? "c64" : "zx";
-  if (!found && (!strcmp(ext, "bin") || !strcmp(ext, "zip") ||
-                 !strcmp(ext, "dsk"))) {
+  if (!found &&
+      (!strcmp(ext, "bin") || !strcmp(ext, "zip") || !strcmp(ext, "dsk"))) {
     const char *dir = in_dirs(path);
     if (dir && ((!strcmp(ext, "bin") && !strcmp(dir, "genesis")) ||
                 (!strcmp(ext, "zip") && !strcmp(dir, "snes")) ||
@@ -110,9 +129,9 @@ gboolean rom_content_ok(const char *path) {
     return FALSE;
   size_t n = fread(head, 1, sizeof head, f), text = 0;
   fclose(f);
-  while (text < n && (head[text] >= 128 || head[text] == '\t' ||
-                      head[text] == '\n' || head[text] == '\r' ||
-                      (head[text] >= 32 && head[text] < 127)))
+  while (text < n &&
+         (head[text] >= 128 || head[text] == '\t' || head[text] == '\n' ||
+          head[text] == '\r' || (head[text] >= 32 && head[text] < 127)))
     text++;
   if (n < 16 || text == n)
     return FALSE;
@@ -172,8 +191,8 @@ static void square_tag(const char *t, GString *v, int *other) {
   } else if (strchr("bhotpfa", *t) &&
              (!t[1] || g_ascii_isdigit(t[1]) || t[1] == '+')) {
     static const char *const text[] = {
-        ['b'] = "Damaged copy", ['h'] = "Changed",   ['o'] = "Oversized",
-        ['t'] = "Trainer",      ['p'] = "Pirate",    ['f'] = "Fixed",
+        ['b'] = "Damaged copy", ['h'] = "Changed", ['o'] = "Oversized",
+        ['t'] = "Trainer",      ['p'] = "Pirate",  ['f'] = "Fixed",
         ['a'] = "Alternative"};
     static const int cost[] = {['b'] = BAD, ['h'] = CHANGED, ['o'] = 50,
                                ['t'] = 60,  ['p'] = 70,      ['f'] = 30,
@@ -260,7 +279,7 @@ void rom_name_parse(const char *filename, rom_name *n) {
   GString *title = g_string_new(NULL), *version = g_string_new(NULL);
   int region = 100, other = 0;
   for (const char *c = base; *c; c++) {
-    const char *end = *c == '(' ? strchr(c, ')')
+    const char *end = *c == '('   ? strchr(c, ')')
                       : *c == '[' ? strchr(c, ']')
                                   : NULL;
     if (end && title->len) {

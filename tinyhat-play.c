@@ -3236,6 +3236,26 @@ static void on_play(GtkWidget *w, gpointer data) {
   g_thread_unref(g_thread_new("tinyhat-play", worker, job));
 }
 
+static GtkWidget *scroller, *content;
+
+static void fit_window(void) {
+  int nat = 0, limit = 480;
+  if (!scroller)
+    return;
+  gtk_widget_measure(content, GTK_ORIENTATION_VERTICAL,
+                     MAX(gtk_widget_get_width(scroller), 420), NULL, &nat, NULL,
+                     NULL);
+  g_autoptr(GdkMonitor) monitor = g_list_model_get_item(
+      gdk_display_get_monitors(gtk_widget_get_display(scroller)), 0);
+  if (monitor) {
+    GdkRectangle area;
+    gdk_monitor_get_geometry(monitor, &area);
+    limit = MAX(area.height - 100, 100);
+  }
+  gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroller),
+                                             MIN(nat, limit));
+}
+
 static void on_platform_toggled(GtkCheckButton *b, gpointer data) {
   if (gtk_check_button_get_active(b)) {
     plat = data;
@@ -3243,6 +3263,7 @@ static void on_platform_toggled(GtkCheckButton *b, gpointer data) {
       gtk_widget_set_visible(setup_check, !strcmp(plat->dir, "dos"));
     if (turbo_check)
       gtk_widget_set_visible(turbo_check, !strcmp(plat->dir, "dos"));
+    fit_window();
   }
 }
 
@@ -3401,22 +3422,82 @@ static gboolean has_default_route(void) {
   return found;
 }
 
+static gboolean has_carrier(void) {
+  gboolean found = FALSE;
+  const char *name;
+  GDir *d = g_dir_open("/sys/class/net", 0, NULL);
+  while (d && !found && (name = g_dir_read_name(d))) {
+    char *path = g_build_filename("/sys/class/net", name, "carrier", NULL);
+    char *data = NULL;
+    found = strcmp(name, "lo") &&
+            g_file_get_contents(path, &data, NULL, NULL) && *data == '1';
+    g_free(data);
+    g_free(path);
+  }
+  if (d)
+    g_dir_close(d);
+  return found;
+}
+
+static gboolean reachable(gint64 deadline) {
+  static const char *const urls[] = {"https://html.duckduckgo.com/",
+                                     "https://itch.io/",
+                                     "https://hh3.gbdev.io/"};
+  CURL *c[G_N_ELEMENTS(urls)] = {NULL};
+  CURLM *multi = curl_multi_init();
+  gboolean ok = FALSE;
+  int running = 1;
+  if (!multi)
+    return TRUE;
+  for (size_t i = 0; i < G_N_ELEMENTS(urls); i++) {
+    if (!(c[i] = curl_easy_init()))
+      continue;
+    curl_easy_setopt(c[i], CURLOPT_URL, urls[i]);
+    curl_easy_setopt(c[i], CURLOPT_CONNECT_ONLY, 1L);
+    curl_easy_setopt(c[i], CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c[i], CURLOPT_QUICK_EXIT, 1L);
+    curl_multi_add_handle(multi, c[i]);
+  }
+  while (!ok && running && g_get_monotonic_time() < deadline) {
+    CURLMsg *msg;
+    int left;
+    if (curl_multi_perform(multi, &running) != CURLM_OK)
+      break;
+    while ((msg = curl_multi_info_read(multi, &left)))
+      if (msg->msg == CURLMSG_DONE) {
+        CURLcode rc = msg->data.result;
+        ok |= rc != CURLE_COULDNT_RESOLVE_HOST &&
+              rc != CURLE_COULDNT_RESOLVE_PROXY &&
+              rc != CURLE_COULDNT_CONNECT && rc != CURLE_OPERATION_TIMEDOUT;
+      }
+    if (!ok && running)
+      curl_multi_poll(multi, NULL, 0, 200, NULL);
+  }
+  for (size_t i = 0; i < G_N_ELEMENTS(urls); i++)
+    if (c[i]) {
+      curl_multi_remove_handle(multi, c[i]);
+      curl_easy_cleanup(c[i]);
+    }
+  curl_multi_cleanup(multi);
+  return ok;
+}
+
 static gboolean online(void) {
-  CURL *c;
-  CURLcode rc;
+  gint64 start = g_get_monotonic_time();
   if (!g_file_test("/proc/net/route", G_FILE_TEST_EXISTS))
     return TRUE;
-  if (!has_default_route())
-    return FALSE;
-  if (!(c = curl_easy_init()))
-    return TRUE;
-  curl_easy_setopt(c, CURLOPT_URL, "https://html.duckduckgo.com/");
-  curl_easy_setopt(c, CURLOPT_CONNECT_ONLY, 1L);
-  curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
-  rc = curl_easy_perform(c);
-  curl_easy_cleanup(c);
-  return rc != CURLE_COULDNT_RESOLVE_HOST && rc != CURLE_COULDNT_CONNECT &&
-         rc != CURLE_OPERATION_TIMEDOUT;
+  while (!has_default_route()) {
+    if (!has_carrier() || g_get_monotonic_time() - start > 5 * G_USEC_PER_SEC)
+      return FALSE;
+    g_usleep(200 * 1000);
+  }
+  start = g_get_monotonic_time();
+  do {
+    if (reachable(start + 8 * G_USEC_PER_SEC))
+      return TRUE;
+    g_usleep(500 * 1000);
+  } while (g_get_monotonic_time() - start < 3 * G_USEC_PER_SEC);
+  return FALSE;
 }
 
 typedef struct {
@@ -3638,7 +3719,22 @@ int main(int argc, char **argv) {
   gtk_widget_set_margin_bottom(box, 16);
   gtk_widget_set_margin_start(box, 16);
   gtk_widget_set_margin_end(box, 16);
-  gtk_window_set_child(GTK_WINDOW(win), box);
+  GtkWidget *scroll = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER,
+                                 GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll),
+                                                   TRUE);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+  gtk_window_set_child(GTK_WINDOW(win), scroll);
+  bool narrow = false;
+  g_autoptr(GdkMonitor) monitor = g_list_model_get_item(
+      gdk_display_get_monitors(gtk_widget_get_display(win)), 0);
+  if (monitor) {
+    GdkRectangle area;
+    gdk_monitor_get_geometry(monitor, &area);
+    narrow = area.width < 480;
+  }
+  size_t columns = narrow ? 2 : 3;
   GtkWidget *label = gtk_label_new(
       "Choose a platform, then search for a homebrew game to download and run. "
       "It may take a little while to launch it.");
@@ -3663,8 +3759,8 @@ int main(int argc, char **argv) {
     radios[idx] = radio;
     g_signal_connect(radio, "toggled", G_CALLBACK(on_platform_toggled),
                      (gpointer)&platforms[idx]);
-    gtk_grid_attach(GTK_GRID(grid), radio, (int)(pos % 3), (int)(pos / 3), 1,
-                    1);
+    gtk_grid_attach(GTK_GRID(grid), radio, (int)(pos % columns),
+                    (int)(pos / columns), 1, 1);
     pos++;
   }
   gtk_box_append(GTK_BOX(box), grid);
@@ -3695,6 +3791,9 @@ int main(int argc, char **argv) {
   gtk_widget_set_vexpand(statuslbl, TRUE);
   gtk_box_append(GTK_BOX(box), statuslbl);
   gtk_window_set_focus(GTK_WINDOW(win), entry);
+  scroller = scroll;
+  content = box;
+  fit_window();
   gtk_window_present(GTK_WINDOW(win));
   gtk_widget_grab_focus(entry);
   g_main_loop_run(loop);
