@@ -115,7 +115,14 @@ typedef struct {
   char *name;
   int score;
   int direct;
+  int edition;
 } Candidate;
+
+enum { COMPLETE, SHAREWARE, DEMO };
+static int edition = COMPLETE;
+static char *held_demo = NULL, *held_game = NULL;
+static gboolean accept_demo = FALSE;
+static gint64 held_until = 0;
 
 static const char *home(void) {
   const char *h = g_get_home_dir();
@@ -1315,6 +1322,10 @@ static int fetch_limited(const char *url, Sink *s, curl_off_t max) {
   if (!c)
     return 0;
   curl_easy_setopt(c, CURLOPT_MAXFILESIZE_LARGE, max);
+  if (held_demo)
+    curl_easy_setopt(
+        c, CURLOPT_TIMEOUT,
+        (long)MAX(1, (held_until - g_get_monotonic_time()) / G_USEC_PER_SEC));
   ok = fetch_with(c, url, NULL, NULL, s, NULL);
   curl_easy_cleanup(c);
   return ok;
@@ -2705,6 +2716,102 @@ static char *install_dos_disc(const char *disc, const char *work,
   return dest;
 }
 
+static gboolean text_has(const char *pattern, const char *text) {
+  return g_regex_match_simple(pattern, text, G_REGEX_CASELESS | G_REGEX_RAW, 0);
+}
+
+static int text_edition(const char *text, gboolean brief) {
+  if (brief && text_has("cover[ -]?dis[ck]", text))
+    return DEMO;
+  if (text_has("\\b(playable|rolling|interactive)\\s+(demo|preview)\\b|"
+               "\\bdemo(nstration)?\\s+(version|copy)\\b|"
+               "\\bthis\\s+(\\w+\\s+)?is\\s+(a|the|an|only a|just a)\\s+"
+               "([\\w-]+\\s+){0,3}(demo|preview)\\b|[(\\[]demo[)\\]]",
+               text))
+    return DEMO;
+  if (text_has("(?<!not )(?<!not a )\\bshareware\\s+(version|release|episode)|"
+               "\\bthis\\s+(\\w+\\s+)?is\\s+shareware\\b|"
+               "[(\\[]shareware[)\\]]|flags:\\s*shareware",
+               text))
+    return SHAREWARE;
+  return COMPLETE;
+}
+
+static int name_edition(const char *query, const char *url) {
+  char *file = url_filename(url), *base = file ? stem(file) : NULL;
+  int found = COMPLETE;
+  if (base && !text_has("demo|shareware|cover", query)) {
+    if (text_has("demo[0-9]*(?![a-z])|cover[ _.-]?dis[ck]|(?<![a-z])preview",
+                 base))
+      found = DEMO;
+    else if (text_has("shareware|(?<![a-z])sw(?![a-z])", base))
+      found = SHAREWARE;
+  }
+  g_free(base);
+  g_free(file);
+  return found;
+}
+
+static int page_edition(const char *html) {
+  const char *t = strstr(html, "<title>"),
+             *te = t ? strstr(t + 7, "</title>") : NULL;
+  int found = COMPLETE;
+  if (te) {
+    char *title = g_strndup(t + 7, (gsize)(te - (t + 7)));
+    found = text_edition(title, TRUE);
+    g_free(title);
+  }
+  return found;
+}
+
+static int tree_edition(const char *dir, int depth) {
+  GDir *d = g_dir_open(dir, 0, NULL);
+  const char *n;
+  int found = COMPLETE;
+  while (d && (n = g_dir_read_name(d))) {
+    char *p = g_build_filename(dir, n, NULL), *low = g_ascii_strdown(n, -1),
+         *text = NULL;
+    GStatBuf st;
+    if (g_lstat(p, &st) == 0) {
+      if (S_ISDIR(st.st_mode) && depth < 1)
+        found = MAX(found, tree_edition(p, depth + 1));
+      else if (S_ISREG(st.st_mode) && st.st_size < 64 * 1024 &&
+               (ext_in(low, " diz ") || g_str_has_prefix(low, "readme")) &&
+               g_file_get_contents(p, &text, NULL, NULL))
+        found = MAX(found, text_edition(text, ext_in(low, " diz ")));
+    }
+    g_free(text);
+    g_free(low);
+    g_free(p);
+  }
+  if (d)
+    g_dir_close(d);
+  return found;
+}
+
+static gboolean hold_demo(const char *root, const char *game) {
+  char *cdir, *dir;
+  if (held_demo)
+    return TRUE;
+  cdir = cache_dir();
+  dir = g_build_filename(cdir, "demo-XXXXXX", NULL);
+  g_free(cdir);
+  if (g_mkdtemp(dir)) {
+    char *to = g_build_filename(dir, "x", NULL);
+    if (move_tree(root, to)) {
+      held_demo = dir;
+      held_until = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+      held_game = g_strdup(game);
+      dir = NULL;
+    } else {
+      remove_tree(dir);
+    }
+    g_free(to);
+  }
+  g_free(dir);
+  return held_demo != NULL;
+}
+
 static char *install_dos(const char *extract, const char *game,
                          const char *query, const char *disc) {
   GDir *d = g_dir_open(extract, 0, NULL);
@@ -2730,6 +2837,15 @@ static char *install_dos(const char *extract, const char *game,
   dos_scan(root, 0, game, query, &best, &rank, &depth);
   if (!best && is_windows(plat))
     best = root_installer(root);
+  if (best) {
+    edition = tree_edition(root, 0);
+    if (edition == DEMO && !accept_demo && !disc && hold_demo(root, game)) {
+      status("%s is a demo, looking for a complete game", game);
+      g_free(best);
+      g_free(root);
+      return NULL;
+    }
+  }
   if (!best || !(target = dos_target(game, query))) {
     g_free(best);
     g_free(root);
@@ -2886,7 +3002,7 @@ static char *install(const char *query, Candidate *c, const char *work) {
         g_free(disc);
         g_free(game);
       }
-      if (!dest && !had_disc)
+      if (!dest && !had_disc && !(held_demo && edition == DEMO))
         rom = find_rom_in(extract, query);
     }
     g_free(extract);
@@ -2995,19 +3111,61 @@ static void prefer_floppies(GPtrArray *cands) {
   }
 }
 
+static void prefer_complete(GPtrArray *cands, const char *query) {
+  for (guint i = 0; i < cands->len; i++) {
+    Candidate *c = cands->pdata[i];
+    int e = MAX(c->edition, name_edition(query, c->name ? c->name : c->url));
+    if (c->score > 0)
+      c->score = e == DEMO ? c->score / 2
+                           : (e == SHAREWARE ? c->score * 4 / 5 : c->score);
+  }
+}
+
 static char *try_candidates(GPtrArray *cands, const char *query) {
   char *rom = NULL, *cdir = cache_dir(), *work;
+  int more = 3, least = 0;
+  GHashTable *tried =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  edition = COMPLETE;
   if (!strcmp(plat->dir, "dos"))
     prefer_floppies(cands);
+  prefer_complete(cands, query);
   g_ptr_array_sort(cands, cand_cmp);
   g_mkdir_with_parents(cdir, 0755);
   for (guint i = 0; i < cands->len && !rom; i++) {
+    Candidate *c = cands->pdata[i];
+    char *file = c->name ? g_strdup(c->name) : url_filename(c->url);
+    char *key = g_ascii_strdown(file ? file : c->url, -1);
+    gboolean again = !g_hash_table_add(tried, key);
+    g_free(file);
+    if (held_demo && again)
+      continue;
+    if (held_demo && (c->score < least || more-- <= 0 ||
+                      g_get_monotonic_time() > held_until))
+      break;
+    gboolean held = held_demo != NULL;
     work = g_build_filename(cdir, "work-XXXXXX", NULL);
     if (g_mkdtemp(work)) {
-      rom = install(query, cands->pdata[i], work);
+      edition = COMPLETE;
+      rom = install(query, c, work);
       remove_tree(work);
     }
     g_free(work);
+    if (held_demo && !held)
+      least = c->score / 2;
+  }
+  g_hash_table_destroy(tried);
+  if (held_demo) {
+    if (!rom) {
+      char *from = g_build_filename(held_demo, "x", NULL);
+      accept_demo = TRUE;
+      rom = install_dos(from, held_game, query, NULL);
+      accept_demo = FALSE;
+      g_free(from);
+    }
+    remove_tree(held_demo);
+    g_clear_pointer(&held_demo, g_free);
+    g_clear_pointer(&held_game, g_free);
   }
   g_free(cdir);
   return rom;
@@ -3214,6 +3372,8 @@ static char *search_platform(const char *query, gboolean ignore_cache,
       g_free(listing);
       if (page) {
         int pscore = page_match_score(page->str, eff, query);
+        int kind = page_edition(page->str);
+        guint before = cands->len;
         GPtrArray *links = extract_links(page->str, eff);
         int hops = 0;
         for (guint j = 0; j < links->len; j++) {
@@ -3239,6 +3399,8 @@ static char *search_platform(const char *query, gboolean ignore_cache,
             g_free(sub_eff);
           }
         }
+        for (guint k = before; k < cands->len; k++)
+          ((Candidate *)cands->pdata[k])->edition = kind;
         g_ptr_array_free(links, TRUE);
         g_string_free(page, TRUE);
       }
@@ -3317,7 +3479,19 @@ static gpointer worker(gpointer data) {
     g_ptr_array_free(itch, TRUE);
   if (rom) {
     char *b = g_path_get_basename(rom);
-    status("Playing %s (%s)", b, plat->name);
+    status("Playing %s (%s%s)", b, plat->name,
+           edition == DEMO ? ", demo"
+                           : (edition == SHAREWARE ? ", shareware" : ""));
+    if (edition != COMPLETE && !headless) {
+      char *text = g_strdup_printf("This is a %s version of %s",
+                                   edition == DEMO ? "demo" : "shareware", b);
+      char *argv[] = {"tinyhat-notice", text, "10", NULL};
+      g_spawn_async(NULL, argv, NULL,
+                    G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
+                        G_SPAWN_STDERR_TO_DEV_NULL,
+                    NULL, NULL, NULL, NULL);
+      g_free(text);
+    }
     g_free(b);
   } else if (g_hash_table_size(host_limited)) {
     GList *hosts = g_hash_table_get_keys(host_limited);
