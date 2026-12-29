@@ -272,7 +272,7 @@ static gboolean regular_file(const char *path) {
 }
 
 static gboolean dos_program(const char *path) {
-  return regular_file(path) && dos_file_ok(path);
+  return regular_file(path) && !ext_in(path, " img ") && dos_file_ok(path);
 }
 
 static char *index_lookup(const char *query, const Platform *p) {
@@ -2010,7 +2010,89 @@ static int iso_ok(const char *path) {
   return ok;
 }
 
+static void dos_program_names(const char *dir, int depth, GHashTable *names) {
+  GDir *d = depth < 4 ? g_dir_open(dir, 0, NULL) : NULL;
+  const char *n;
+  gboolean rtm32 = FALSE;
+  if (!d)
+    return;
+  while (!rtm32 && (n = g_dir_read_name(d)))
+    rtm32 = !g_ascii_strcasecmp(n, "32rtm.exe");
+  g_dir_rewind(d);
+  while ((n = g_dir_read_name(d))) {
+    char *p = g_build_filename(dir, n, NULL);
+    if (g_file_test(p, G_FILE_TEST_IS_SYMLINK)) {
+    } else if (g_file_test(p, G_FILE_TEST_IS_DIR)) {
+      dos_program_names(p, depth + 1, names);
+    } else if (ext_in(n, " com ") ||
+               (ext_in(n, " exe ") && (rtm32 || pe_header_ok(p, 0)))) {
+      g_hash_table_add(names, g_ascii_strdown(n, -1));
+      g_hash_table_add(names, g_ascii_strdown(n, (gssize)strlen(n) - 4));
+    }
+    g_free(p);
+  }
+  g_dir_close(d);
+}
+
+static gboolean bat_names_program(const char *bat, GHashTable *names,
+                                  int depth) {
+  char *text = NULL, *dir;
+  char **lines;
+  gboolean found = FALSE;
+  if (depth > 4 || !g_file_get_contents(bat, &text, NULL, NULL))
+    return FALSE;
+  dir = g_path_get_dirname(bat);
+  lines = g_strsplit_set(text, "\r\n", -1);
+  for (int i = 0; lines[i] && !found; i++) {
+    char **words = g_strsplit_set(lines[i], " \t\x1a@\"<>|=,;", -1);
+    gboolean first = TRUE;
+    for (int j = 0; words[j] && !found; j++) {
+      const char *w = words[j], *sep = strrchr(w, '\\');
+      char *base;
+      if (!*w)
+        continue;
+      if (first && (!g_ascii_strcasecmp(w, "rem") ||
+                    !g_ascii_strncasecmp(w, "echo", 4) || *w == ':'))
+        break;
+      first = FALSE;
+      base = g_ascii_strdown(sep ? sep + 1 : w, -1);
+      found = g_hash_table_contains(names, base);
+      g_free(base);
+      if (!found) {
+        char *next = dos_resolve_cmd(dir, w);
+        found = next && ext_in(next, " bat ") && strcmp(next, bat) &&
+                bat_names_program(next, names, depth + 1);
+        g_free(next);
+      }
+    }
+    g_strfreev(words);
+  }
+  g_strfreev(lines);
+  g_free(dir);
+  g_free(text);
+  return found;
+}
+
+static int bat_ok(const char *path) {
+  char *text = NULL, *dir;
+  GHashTable *names;
+  int ok = g_file_get_contents(path, &text, NULL, NULL) &&
+           strstr(text, "imgmount ") != NULL;
+  g_free(text);
+  if (ok)
+    return 1;
+  dir = g_path_get_dirname(path);
+  names = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  dos_program_names(dir, 0, names);
+  ok = bat_names_program(path, names, 0);
+  g_hash_table_destroy(names);
+  g_free(dir);
+  return ok;
+}
+
 static int dos_file_ok(const char *path) {
+  if (ext_in(path, " bat "))
+    return bat_ok(path);
   if (ext_in(path, " exe "))
     return pe_header_ok(path, 0);
   if (ext_in(path, " iso "))
@@ -2189,15 +2271,17 @@ static int name_affinity(const char *a, const char *b) {
 
 static int dos_junk(const char *ns) {
   static const char *prefixes[] = {
-      "setup",   "install",  "setsound", "sndsetup", "catalog", "order",
-      "readme",  "manual",   "uninst",   "dos4gw",   "cwsdpmi", "univbe",
-      "pkunzip", "pkunzjr",  "loadfix",  "mpscopy",  "apogee",  "vendor",
-      "info",    "register", "ordrfrm",  "ordform",  "help",    "hints",
-      "deice",   "loadpats", "unzip",    "mouse",    "config",  "soundset"};
+      "setup",   "install",  "setsound", "sndsetup", "catalog",  "order",
+      "readme",  "manual",   "uninst",   "dos4gw",   "cwsdpmi",  "univbe",
+      "pkunzip", "pkunzjr",  "loadfix",  "mpscopy",  "apogee",   "vendor",
+      "info",    "register", "ordrfrm",  "ordform",  "help",     "hints",
+      "deice",   "loadpats", "unzip",    "mouse",    "config",   "soundset",
+      "crack",   "exist",    "makepath", "resetdsk", "bootdisk", "ssetup",
+      "hinstal", "hdinstal", "instgame", "insth",    "instruct", "32rtm"};
   for (size_t i = 0; i < G_N_ELEMENTS(prefixes); i++)
     if (!strncmp(ns, prefixes[i], strlen(prefixes[i])))
       return 1;
-  return 0;
+  return g_str_has_suffix(ns, "crk") || g_str_has_suffix(ns, "hint");
 }
 
 static void dos_scan(const char *dir, int depth, const char *game,
@@ -2256,6 +2340,10 @@ static void dos_scan(const char *dir, int depth, const char *game,
     else if (name_affinity(ns, game) || name_affinity(ns, query) ||
              (depth && name_affinity(ns, folder)))
       rank += -2;
+    else if (!strcmp(ns, "sierra") && rank > 15)
+      rank = 15;
+    if (g_str_has_prefix(ns, "intro") && rank >= 10)
+      rank += 40;
     if (!*best || rank < *best_rank ||
         (rank == *best_rank &&
          (depth < *best_depth ||
@@ -2660,6 +2748,40 @@ static char *install_dos(const char *extract, const char *game,
   return dest;
 }
 
+static char *install_dos_image(const char *img, const char *work,
+                               const char *game, const char *query) {
+  unsigned char b[512];
+  uint64_t offset = 0;
+  FILE *f = fopen(img, "rb");
+  gboolean ok = f && fread(b, 1, sizeof(b), f) == sizeof(b);
+  int st = 1;
+  if (f)
+    fclose(f);
+  if (!ok)
+    return NULL;
+  if (b[510] == 0x55 && b[511] == 0xaa && (b[446] == 0x80 || !b[446]) &&
+      strchr("\x01\x04\x06\x0b\x0c\x0e", b[450]) && b[450])
+    offset = 512 * ((uint64_t)b[454] | (uint64_t)b[455] << 8 |
+                    (uint64_t)b[456] << 16 | (uint64_t)b[457] << 24);
+  char *dir = g_build_filename(work, "img", NULL);
+  char *source = g_strdup_printf("%s@@%" G_GUINT64_FORMAT, img, offset);
+  char *argv[] = {"mcopy", "-s", "-n", "-i", source, "::*", dir, NULL};
+  char **env =
+      g_environ_setenv(g_get_environ(), "MTOOLS_SKIP_CHECK", "1", TRUE);
+  char *dest = NULL;
+  g_mkdir_with_parents(dir, 0755);
+  if (g_spawn_sync(NULL, argv, env,
+                   G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
+                       G_SPAWN_STDERR_TO_DEV_NULL,
+                   NULL, NULL, NULL, NULL, &st, NULL) &&
+      g_spawn_check_wait_status(st, NULL))
+    dest = install_dos(dir, game, query, NULL);
+  g_strfreev(env);
+  g_free(source);
+  g_free(dir);
+  return dest;
+}
+
 static char *install(const char *query, Candidate *c, const char *work) {
   char *name = c->name ? g_strdup(c->name) : url_filename(c->url), *file,
        *extract, *url;
@@ -2768,6 +2890,13 @@ static char *install(const char *query, Candidate *c, const char *work) {
         rom = find_rom_in(extract, query);
     }
     g_free(extract);
+  }
+  if (rom && !strcmp(plat->dir, "dos") && ext_in(rom, " img ")) {
+    char *game = stem(c->name ? c->name : name);
+    dest = install_dos_image(rom, work, game, query);
+    g_free(game);
+    g_free(rom);
+    rom = NULL;
   }
   if (rom) {
     char *dir = rom_dir(), *base;
@@ -3032,6 +3161,19 @@ static int page_match_score(const char *html, const char *url,
   return score;
 }
 
+static char *listing_url(const char *url) {
+  char *host = url_host(url);
+  const char *item = strstr(url, "/details/");
+  char *out = NULL;
+  if (item && host && host_is(host, "archive.org")) {
+    item += strlen("/details/");
+    out = g_strdup_printf("https://archive.org/download/%.*s/",
+                          (int)strcspn(item, "/?#"), item);
+  }
+  g_free(host);
+  return out ? out : g_strdup(url);
+}
+
 static char *search_platform(const char *query, gboolean ignore_cache,
                              GPtrArray **itch, GPtrArray **fresh_results) {
   char *rom = NULL;
@@ -3067,7 +3209,9 @@ static char *search_platform(const char *query, gboolean ignore_cache,
       if (allow_itch)
         itch_discover(cands, seen, query, url);
       status("Looking at %s (%u/%u)", url, i + 1, results->len);
-      page = fetch_page(url, NULL, &eff);
+      char *listing = listing_url(url);
+      page = fetch_page(listing, NULL, &eff);
+      g_free(listing);
       if (page) {
         int pscore = page_match_score(page->str, eff, query);
         GPtrArray *links = extract_links(page->str, eff);
