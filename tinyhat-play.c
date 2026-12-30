@@ -34,6 +34,8 @@ static int play_ok = 0;
 static gboolean ddg_blocked = FALSE;
 static GHashTable *host_last = NULL;
 static GHashTable *host_limited = NULL;
+static GMutex host_lock;
+static GHashTable *prefetched = NULL;
 static long long too_large = 0, too_large_lim = 0;
 static const char *too_large_plat = NULL;
 static CURLSH *share = NULL;
@@ -116,6 +118,7 @@ typedef struct {
   int score;
   int direct;
   int edition;
+  curl_off_t size;
 } Candidate;
 
 enum { COMPLETE, SHAREWARE, DEMO };
@@ -1180,7 +1183,7 @@ typedef struct {
 static size_t sink_write(char *ptr, size_t size, size_t nmemb, void *ud) {
   Sink *s = ud;
   size_t n = size * nmemb;
-  if (s->got + n > s->max)
+  if (s->got + n > s->max || (s->buf && memchr(ptr, 0, n)))
     return 0;
   s->got += n;
   if (s->buf)
@@ -1216,10 +1219,7 @@ static void sink_reset(Sink *s) {
   }
 }
 
-static CURL *new_handle(void) {
-  CURL *c = curl_easy_init();
-  if (!c)
-    return NULL;
+static void setup_handle(CURL *c) {
   curl_easy_setopt(c, CURLOPT_USERAGENT, UA);
   curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
   curl_easy_setopt(c, CURLOPT_MAXREDIRS, 8L);
@@ -1234,8 +1234,30 @@ static CURL *new_handle(void) {
   curl_easy_setopt(c, CURLOPT_COOKIEFILE, "");
   if (share)
     curl_easy_setopt(c, CURLOPT_SHARE, share);
+}
+
+static CURL *new_handle(void) {
+  CURL *c = curl_easy_init();
+  if (c)
+    setup_handle(c);
   return c;
 }
+
+static CURL *thread_handle(void) {
+  static GPrivate handle = G_PRIVATE_INIT(curl_easy_cleanup);
+  CURL *c = g_private_get(&handle);
+  if (!c) {
+    c = curl_easy_init();
+    if (!c)
+      return NULL;
+    g_private_set(&handle, c);
+  }
+  curl_easy_reset(c);
+  setup_handle(c);
+  return c;
+}
+
+static int host_busy;
 
 static int fetch_with(CURL *c, const char *url, const char *post,
                       struct curl_slist *hdr, Sink *s, char **effective) {
@@ -1243,17 +1265,25 @@ static int fetch_with(CURL *c, const char *url, const char *post,
   CURLcode rc;
   char *eff = NULL, *host = url_site(url);
   struct curl_slist *all = NULL, *it;
-  if (host && host_limited && g_hash_table_contains(host_limited, host)) {
+  gint64 wait = 0;
+  g_mutex_lock(&host_lock);
+  gboolean limited =
+      host && host_limited && g_hash_table_contains(host_limited, host);
+  if (host && host_last && !limited) {
+    gint64 *last = g_hash_table_lookup(host_last, host);
+    gint64 gap = host_is(host, "duckduckgo.com") ? 4000000 : 500000;
+    gint64 now = g_get_monotonic_time(), *start = g_new(gint64, 1);
+    wait = last ? MAX(0, *last + gap - now) : 0;
+    *start = now + wait;
+    g_hash_table_replace(host_last, g_strdup(host), start);
+  }
+  g_mutex_unlock(&host_lock);
+  if (limited) {
     g_free(host);
     return 0;
   }
-  if (host && host_last) {
-    gint64 *last = g_hash_table_lookup(host_last, host);
-    gint64 gap = host_is(host, "duckduckgo.com") ? 4000000 : 500000;
-    gint64 wait = last ? *last + gap - g_get_monotonic_time() : 0;
-    if (wait > 0)
-      g_usleep((gulong)wait);
-  }
+  if (wait > 0)
+    g_usleep((gulong)wait);
   for (it = hdr; it; it = it->next)
     all = curl_slist_append(all, it->data);
   all = curl_slist_append(all, "Pragma:");
@@ -1267,7 +1297,7 @@ static int fetch_with(CURL *c, const char *url, const char *post,
     curl_easy_setopt(c, CURLOPT_HTTPGET, 1L);
   rc = curl_easy_perform(c);
   curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-  if (code == 429) {
+  if (code == 429 || code == 503) {
     g_usleep(1500000);
     sink_reset(s);
     if (s->got == 0) {
@@ -1276,13 +1306,15 @@ static int fetch_with(CURL *c, const char *url, const char *post,
     }
   }
   curl_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &eff);
+  g_mutex_lock(&host_lock);
   if (host && host_last) {
-    gint64 *now = g_new(gint64, 1);
-    *now = g_get_monotonic_time();
-    g_hash_table_replace(host_last, g_strdup(host), now);
-    if (code == 429 || code == 503)
+    gint64 *last = g_hash_table_lookup(host_last, host);
+    if (last)
+      *last = MAX(*last, g_get_monotonic_time());
+    if (code == 429 || (code == 503 && ++host_busy >= 4))
       g_hash_table_add(host_limited, g_strdup(host));
   }
+  g_mutex_unlock(&host_lock);
   g_free(host);
   if (effective)
     *effective = g_strdup(eff ? eff : url);
@@ -1291,13 +1323,8 @@ static int fetch_with(CURL *c, const char *url, const char *post,
 }
 
 static int fetch(const char *url, const char *post, Sink *s, char **effective) {
-  CURL *c = new_handle();
-  int ok;
-  if (!c)
-    return 0;
-  ok = fetch_with(c, url, post, NULL, s, effective);
-  curl_easy_cleanup(c);
-  return ok;
+  CURL *c = thread_handle();
+  return c ? fetch_with(c, url, post, NULL, s, effective) : 0;
 }
 
 static curl_off_t remote_size(const char *url) {
@@ -1331,8 +1358,32 @@ static int fetch_limited(const char *url, Sink *s, curl_off_t max) {
   return ok;
 }
 
+typedef struct {
+  GString *page;
+  char *effective;
+} Prefetched;
+
+static void prefetched_free(gpointer p) {
+  Prefetched *f = p;
+  if (f->page)
+    g_string_free(f->page, TRUE);
+  g_free(f->effective);
+  g_free(f);
+}
+
 static GString *fetch_page(const char *url, const char *post,
                            char **effective) {
+  Prefetched *f = NULL;
+  gpointer key = NULL;
+  if (!post && prefetched &&
+      g_hash_table_steal_extended(prefetched, url, &key, (gpointer *)&f)) {
+    GString *page = g_steal_pointer(&f->page);
+    if (effective)
+      *effective = page ? g_steal_pointer(&f->effective) : NULL;
+    g_free(key);
+    prefetched_free(f);
+    return page;
+  }
   Sink s = {g_string_new(NULL), NULL, 0, MAX_PAGE};
   if (fetch(url, post, &s, effective))
     return s.buf;
@@ -1405,7 +1456,8 @@ static int host_is(const char *host, const char *domain) {
 
 static int skip_host(const char *url) {
   char *h = url_host(url);
-  int skip = !h || !h[0] || host_is(h, "duckduckgo.com");
+  int skip = !h || !h[0] || host_is(h, "duckduckgo.com") ||
+             host_is(h, "bsky.app");
   g_free(h);
   return skip;
 }
@@ -1661,13 +1713,18 @@ static void consider(GPtrArray *cands, GHashTable *seen, const char *query,
   char *name, *raw;
   int direct, score;
   Candidate *c;
-  if (skip_host(url))
+  if (skip_host(url) || g_str_has_suffix(url, "/"))
     return;
   name = url_filename(url);
   if (!name)
     return;
   direct = ext_in(name, plat->exts);
   if (!direct && !archive_name(name)) {
+    g_free(name);
+    return;
+  }
+  if (!strcmp(plat->dir, "dos") && !g_ascii_strncasecmp(name, "dosbox", 6) &&
+      g_ascii_strncasecmp(query, "dosbox", 6)) {
     g_free(name);
     return;
   }
@@ -1689,13 +1746,22 @@ static void consider(GPtrArray *cands, GHashTable *seen, const char *query,
   g_ptr_array_add(cands, c);
 }
 
+static gboolean same_page(const char *a, const char *b);
+
 static int is_download_hop(const char *base, const char *url,
                            const char *query) {
   char *bh = url_host(base), *uh = url_host(url), *lower;
   int same = bh && uh && !strcmp(bh, uh);
+  gboolean listing = bh && host_is(bh, "archive.org");
   g_free(bh);
   g_free(uh);
-  if (!same)
+  if (!same || listing || same_page(base, url))
+    return 0;
+  char *name = url_filename(url);
+  gboolean file = name && ext_in(name, " gif jpg jpeg png webp svg ico css js "
+                                       "xml torrent txt pdf mp3 mp4 ");
+  g_free(name);
+  if (file)
     return 0;
   lower = g_ascii_strdown(url, -1);
   int ok = strstr(lower, "download") || strstr(lower, "/files") ||
@@ -1795,7 +1861,7 @@ static char *search_cache_path(const char *query) {
   char *key = index_key(query, plat), *c = cache_dir();
   char *sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, key, -1);
   char *name = g_strdup_printf("%s-%.32s", plat->dir, sum);
-  char *path = g_build_filename(c, "search", name, NULL);
+  char *path = g_build_filename(c, "search2", name, NULL);
   g_free(name);
   g_free(sum);
   g_free(c);
@@ -1852,6 +1918,148 @@ static GPtrArray *ddg_search(const char *query) {
   g_free(esc);
   g_free(post);
   return results;
+}
+
+static gboolean same_page(const char *a, const char *b) {
+  char *ah = url_host(a), *bh = url_host(b);
+  const char *ap = strstr(a, "://"), *bp = strstr(b, "://");
+  gboolean same = FALSE;
+  if (ah && bh && ap && bp) {
+    const char *an = g_str_has_prefix(ah, "www.") ? ah + 4 : ah,
+               *bn = g_str_has_prefix(bh, "www.") ? bh + 4 : bh;
+    ap = strchr(ap + 3, '/');
+    bp = strchr(bp + 3, '/');
+    if (!strcmp(an, bn) && ap && bp) {
+      size_t al = strlen(ap), bl = strlen(bp);
+      while (al && ap[al - 1] == '/')
+        al--;
+      while (bl && bp[bl - 1] == '/')
+        bl--;
+      same = al == bl && !strncmp(ap, bp, al);
+    }
+  }
+  g_free(ah);
+  g_free(bh);
+  return same;
+}
+
+static void dosgames_search(GPtrArray *results, const char *query) {
+  char *esc = g_uri_escape_string(query, NULL, FALSE);
+  char *url = g_strdup_printf("https://dosgames.com/listing.php?terms=%s", esc);
+  char *eff = NULL;
+  status("Searching dosgames.com for \"%s\"", query);
+  GString *page = fetch_page(url, NULL, &eff);
+  if (page) {
+    GPtrArray *links = extract_links(page->str, eff);
+    guint added = 0;
+    for (guint i = 0; i < links->len && added < 4; i++) {
+      const char *link = links->pdata[i];
+      gboolean known = FALSE;
+      if (!strstr(link, "/game/"))
+        continue;
+      char *name = g_strdup(strstr(link, "/game/") + strlen("/game/"));
+      g_strdelimit(name, "/", ' ');
+      g_strstrip(name);
+      if (match_score(query, name) > 0) {
+        for (guint j = 0; j < results->len && !known; j++)
+          known = same_page(results->pdata[j], link);
+        if (!known)
+          g_ptr_array_insert(results, (gint)added++, g_strdup(link));
+      }
+      g_free(name);
+    }
+    g_ptr_array_free(links, TRUE);
+    g_string_free(page, TRUE);
+  }
+  g_free(eff);
+  g_free(url);
+  g_free(esc);
+}
+
+static int title_rank(const char *query, const char *title) {
+  char nq[256], nt[512];
+  char *plain = g_strdup(title), *slash;
+  GRegex *extra = g_regex_new(
+      "[(\\[][^)\\]]*[)\\]]|\\b(ibm|pc|ms-?dos|dos|floppy|floppies|dis[ck]s?|"
+      "images?|games?|version|full|original|the|[0-9.]+ ?\"|"
+      "19[89][0-9]|[0-9]{5,})\\b",
+      G_REGEX_CASELESS, 0, NULL);
+  int rank = 0;
+  while ((slash = strpbrk(plain, "/_")))
+    *slash = ' ';
+  char *bare = g_regex_replace_literal(extra, plain, -1, 0, " ", 0, NULL);
+  char *want = g_regex_replace_literal(extra, query, -1, 0, " ", 0, NULL);
+  norm(want ? want : query, nq, sizeof(nq));
+  if (!nq[0])
+    norm(query, nq, sizeof(nq));
+  norm(bare ? bare : plain, nt, sizeof(nt));
+  if (!strcmp(nq, nt))
+    rank = 2;
+  else if (nq[0] && g_str_has_prefix(nt, nq) && match_score(query, plain) > 0)
+    rank = 1;
+  g_regex_unref(extra);
+  g_free(want);
+  g_free(bare);
+  g_free(plain);
+  return rank;
+}
+
+static void archive_search(GPtrArray *results, const char *query) {
+  GString *words = g_string_new(NULL);
+  char **split = g_regex_split_simple("[^A-Za-z0-9]+", query, 0, 0);
+  for (char **w = split; *w; w++)
+    if (**w && !filler_word(*w))
+      g_string_append_printf(words, "%s%s", words->len ? " AND " : "", *w);
+  g_strfreev(split);
+  if (words->len) {
+    char *ask = g_strdup_printf(
+        "title:(%s) AND mediatype:software AND NOT collection:stream_only AND "
+        "(collection:softwarelibrary_msdos OR collection:floppysoftware OR "
+        "subject:\"IBM PC\" OR subject:\"MS-DOS\" OR subject:DOS)",
+        words->str);
+    char *esc = g_uri_escape_string(ask, NULL, FALSE);
+    char *url = g_strdup_printf(
+        "https://archive.org/advancedsearch.php?q=%s&fl%%5B%%5D=identifier&"
+        "fl%%5B%%5D=title&sort%%5B%%5D=downloads+desc&rows=100&output=json",
+        esc);
+    status("Searching archive.org for \"%s\"", query);
+    GString *page = fetch_page(url, NULL, NULL);
+    if (page) {
+      GRegex *doc = g_regex_new("\\{[^{}]*\"identifier\"[^{}]*\\}", 0, 0, NULL);
+      guint added = 0;
+      for (int rank = 2; rank > 0; rank--) {
+        GMatchInfo *mi;
+        g_regex_match(doc, page->str, 0, &mi);
+        for (; g_match_info_matches(mi) && added < 5;
+             g_match_info_next(mi, NULL)) {
+          char *js = g_match_info_fetch(mi, 0);
+          char *id = json_top_string(js, "identifier"),
+               *title = json_top_string(js, "title");
+          if (id && title && title_rank(query, title) == rank) {
+            char *link = g_strdup_printf("https://archive.org/details/%s", id);
+            gboolean known = FALSE;
+            for (guint j = 0; j < results->len && !known; j++)
+              known = same_page(results->pdata[j], link);
+            if (!known) {
+              g_ptr_array_add(results, g_strdup(link));
+              added++;
+            }
+            g_free(link);
+          }
+          g_free(title);
+          g_free(id);
+          g_free(js);
+        }
+        g_match_info_free(mi);
+      }
+      g_regex_unref(doc);
+      g_string_free(page, TRUE);
+    }
+    g_free(url);
+    g_free(esc);
+    g_free(ask);
+  }
+  g_string_free(words, TRUE);
 }
 
 static gint cand_cmp(gconstpointer a, gconstpointer b) {
@@ -1999,11 +2207,12 @@ static int pe_header_ok(const char *path, int want_pe) {
         ((uint32_t)b[0x3e] << 16) | ((uint32_t)b[0x3f] << 24);
   if (off >= 0x40 && fseek(f, (long)off, SEEK_SET) == 0 &&
       fread(sig, 1, 4, f) >= 2) {
+    int os = fseek(f, (long)off + 0x36, SEEK_SET) == 0 ? fgetc(f) : EOF;
     fclose(f);
     if (!memcmp(sig, "PE\0\0", 4))
       return want_pe == 1;
     if (!memcmp(sig, "NE", 2))
-      return want_pe == 2;
+      return want_pe == (os == 1 ? 0 : 2);
     /* LE/LX are used by DOS/4GW extenders, so allow them for DOS */
     return !want_pe;
   }
@@ -2385,6 +2594,8 @@ static void dos_folder_name(const char *game, const char *query, char *out,
     norm(words[i], w, sizeof(w));
     for (size_t j = 0; j < G_N_ELEMENTS(filler) && !drop; j++)
       drop = !strcmp(w, filler[j]);
+    if (strlen(w) >= 5 && strspn(w, "0123456789") == strlen(w))
+      drop = TRUE;
     if (!drop &&
         !(strlen(w) == 4 && (!strncmp(w, "19", 2) || !strncmp(w, "20", 2)) &&
           isdigit((unsigned char)w[2]) && isdigit((unsigned char)w[3])))
@@ -2761,7 +2972,27 @@ static int page_edition(const char *html) {
     found = text_edition(title, TRUE);
     g_free(title);
   }
+  if (text_has("\\blicen[cs]e:?\\s*(<[^>]*>\\s*)*(playable\\s+)?demo\\b", html))
+    found = MAX(found, DEMO);
+  else if (text_has("\\blicen[cs]e:?\\s*(<[^>]*>\\s*)*shareware\\b", html))
+    found = MAX(found, SHAREWARE);
   return found;
+}
+
+static gboolean program_is_demo(const char *path) {
+  char *data = NULL;
+  gsize len = 0;
+  gboolean demo = FALSE;
+  if (g_file_get_contents(path, &data, &len, NULL)) {
+    GRegex *re = g_regex_new("cover[ -]?dis[ck]|"
+                             "(playable|rolling|interactive|preview) demo|"
+                             "demo(nstration)? version",
+                             G_REGEX_CASELESS | G_REGEX_RAW, 0, NULL);
+    demo = g_regex_match_full(re, data, (gssize)len, 0, 0, NULL, NULL);
+    g_regex_unref(re);
+  }
+  g_free(data);
+  return demo;
 }
 
 static int tree_edition(const char *dir, int depth) {
@@ -2779,6 +3010,9 @@ static int tree_edition(const char *dir, int depth) {
                (ext_in(low, " diz ") || g_str_has_prefix(low, "readme")) &&
                g_file_get_contents(p, &text, NULL, NULL))
         found = MAX(found, text_edition(text, ext_in(low, " diz ")));
+      else if (S_ISREG(st.st_mode) && st.st_size < 512 * 1024 &&
+               found != DEMO && ext_in(low, " exe com ") && program_is_demo(p))
+        found = DEMO;
     }
     g_free(text);
     g_free(low);
@@ -2800,7 +3034,7 @@ static gboolean hold_demo(const char *root, const char *game) {
     char *to = g_build_filename(dir, "x", NULL);
     if (move_tree(root, to)) {
       held_demo = dir;
-      held_until = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+      held_until = g_get_monotonic_time() + 45 * G_USEC_PER_SEC;
       held_game = g_strdup(game);
       dir = NULL;
     } else {
@@ -2919,7 +3153,7 @@ static char *install(const char *query, Candidate *c, const char *work) {
     return NULL;
   }
   {
-    curl_off_t size = remote_size(url), lim = (curl_off_t)plat->max;
+    curl_off_t size = c->size > 0 ? c->size : remote_size(url), lim = (curl_off_t)plat->max;
     int ram;
     long long have = room(work, &ram);
     char *what;
@@ -3073,6 +3307,12 @@ static GPtrArray *itch_search(const char *query) {
   return results;
 }
 
+static void size_worker(gpointer data, gpointer user) {
+  Candidate *c = data;
+  (void)user;
+  c->size = remote_size(c->url);
+}
+
 static void prefer_floppies(GPtrArray *cands) {
   static const char *bulky[] = {
       "all",      "editions", "collection", "compilation", "anthology",
@@ -3095,11 +3335,16 @@ static void prefer_floppies(GPtrArray *cands) {
     g_free(name);
   }
   g_ptr_array_sort(cands, cand_cmp);
+  GThreadPool *pool = g_thread_pool_new(size_worker, NULL, 4, FALSE, NULL);
+  for (guint i = 0; i < cands->len && i < 8; i++)
+    if (!((Candidate *)cands->pdata[i])->page)
+      g_thread_pool_push(pool, cands->pdata[i], NULL);
+  g_thread_pool_free(pool, FALSE, TRUE);
   for (guint i = 0; i < cands->len && i < 8; i++) {
     Candidate *c = cands->pdata[i];
     if (c->page)
       continue;
-    curl_off_t size = remote_size(c->url);
+    curl_off_t size = c->size;
     if (size <= 0)
       continue;
     if (size <= 3 * MB)
@@ -3108,6 +3353,23 @@ static void prefer_floppies(GPtrArray *cands) {
       c->score += 100;
     else if (size > 200 * MB)
       c->score -= 200;
+  }
+}
+
+static int name_rank(const Candidate *c, const char *query) {
+  char *file = c->name ? g_strdup(c->name) : url_filename(c->url),
+       *base = file ? stem(file) : NULL;
+  int rank = base ? title_rank(query, base) : 0;
+  g_free(base);
+  g_free(file);
+  return rank;
+}
+
+static void prefer_exact(GPtrArray *cands, const char *query) {
+  for (guint i = 0; i < cands->len; i++) {
+    Candidate *c = cands->pdata[i];
+    if (c->score > 0 && c->score < 900 && name_rank(c, query) == 2)
+      c->score = 900;
   }
 }
 
@@ -3127,8 +3389,10 @@ static char *try_candidates(GPtrArray *cands, const char *query) {
   GHashTable *tried =
       g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   edition = COMPLETE;
-  if (!strcmp(plat->dir, "dos"))
+  if (!strcmp(plat->dir, "dos")) {
+    prefer_exact(cands, query);
     prefer_floppies(cands);
+  }
   prefer_complete(cands, query);
   g_ptr_array_sort(cands, cand_cmp);
   g_mkdir_with_parents(cdir, 0755);
@@ -3140,8 +3404,10 @@ static char *try_candidates(GPtrArray *cands, const char *query) {
     g_free(file);
     if (held_demo && again)
       continue;
-    if (held_demo && (c->score < least || more-- <= 0 ||
-                      g_get_monotonic_time() > held_until))
+    if (held_demo && c->score < least && !name_rank(c, query))
+      continue;
+    if (held_demo &&
+        (more-- <= 0 || g_get_monotonic_time() > held_until))
       break;
     gboolean held = held_demo != NULL;
     work = g_build_filename(cdir, "work-XXXXXX", NULL);
@@ -3332,6 +3598,78 @@ static char *listing_url(const char *url) {
   return out ? out : g_strdup(url);
 }
 
+typedef struct {
+  const char *query;
+  GMutex lock;
+  GHashTable *pages;
+} Prefetch;
+
+static GString *prefetch_page(Prefetch *p, const char *url, char **effective) {
+  g_mutex_lock(&p->lock);
+  gboolean fresh = !g_hash_table_contains(p->pages, url);
+  if (fresh)
+    g_hash_table_insert(p->pages, g_strdup(url), g_new0(Prefetched, 1));
+  g_mutex_unlock(&p->lock);
+  if (!fresh)
+    return NULL;
+  char *eff = NULL;
+  GString *page = fetch_page(url, NULL, &eff);
+  GString *copy = page ? g_string_new_len(page->str, (gssize)page->len) : NULL;
+  g_mutex_lock(&p->lock);
+  Prefetched *f = g_hash_table_lookup(p->pages, url);
+  f->page = page;
+  f->effective = g_strdup(eff);
+  g_mutex_unlock(&p->lock);
+  if (copy && effective)
+    *effective = eff;
+  else
+    g_free(eff);
+  return copy;
+}
+
+static void prefetch_result(gpointer data, gpointer user) {
+  Prefetch *p = user;
+  char *listing = data, *eff = NULL;
+  GString *page = prefetch_page(p, listing, &eff);
+  if (page && !strcmp(plat->dir, "dos") &&
+      page_match_score(page->str, eff, p->query) > 0) {
+    GPtrArray *links = extract_links(page->str, eff);
+    GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
+    int hops = 0;
+    for (guint i = 0; i < links->len && hops < 3; i++) {
+      char *link = links->pdata[i], *name = url_filename(link);
+      if (!(name && (ext_in(name, plat->exts) || archive_name(name))) &&
+          is_download_hop(eff, link, p->query) &&
+          g_hash_table_add(seen, link)) {
+        GString *sub = prefetch_page(p, link, NULL);
+        if (sub)
+          g_string_free(sub, TRUE);
+        hops++;
+      }
+      g_free(name);
+    }
+    g_hash_table_destroy(seen);
+    g_ptr_array_free(links, TRUE);
+  }
+  if (page)
+    g_string_free(page, TRUE);
+  g_free(eff);
+  g_free(listing);
+}
+
+static GHashTable *prefetch_results(GPtrArray *results, const char *query) {
+  Prefetch p = {.query = query,
+                .pages = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                               prefetched_free)};
+  g_mutex_init(&p.lock);
+  GThreadPool *pool = g_thread_pool_new(prefetch_result, &p, 6, FALSE, NULL);
+  for (guint i = 0; i < results->len; i++)
+    g_thread_pool_push(pool, listing_url(results->pdata[i]), NULL);
+  g_thread_pool_free(pool, FALSE, TRUE);
+  g_mutex_clear(&p.lock);
+  return p.pages;
+}
+
 static char *search_platform(const char *query, gboolean ignore_cache,
                              GPtrArray **itch, GPtrArray **fresh_results) {
   char *rom = NULL;
@@ -3359,6 +3697,14 @@ static char *search_platform(const char *query, gboolean ignore_cache,
     }
     if (!results)
       results = g_ptr_array_new_with_free_func(g_free);
+    if (!from_cache && !strcmp(plat->dir, "dos")) {
+      dosgames_search(results, query);
+      archive_search(results, query);
+    }
+    if (results->len) {
+      status("Looking at %u pages", results->len);
+      prefetched = prefetch_results(results, query);
+    }
     for (guint i = 0; i < results->len; i++) {
       const char *url = results->pdata[i];
       char *eff = NULL;
@@ -3406,6 +3752,7 @@ static char *search_platform(const char *query, gboolean ignore_cache,
       }
       g_free(eff);
     }
+    g_clear_pointer(&prefetched, g_hash_table_destroy);
     rom = try_candidates(cands, query);
     if (rom && !from_cache && results->len && fresh_results) {
       if (*fresh_results)
@@ -3434,9 +3781,31 @@ typedef struct {
   gboolean ignore_cache;
 } Job;
 
+static gboolean only_demo(const char *rom, const char *query,
+                          const Platform *p) {
+  char *top = rom_dir_for(p);
+  size_t n = strlen(top);
+  gboolean demo = FALSE;
+  if (!strcmp(p->dir, "dos") && g_str_has_prefix(rom, top) && rom[n] == '/' &&
+      strchr(rom + n + 1, '/')) {
+    const Platform *saved = plat;
+    size_t len = n + 1 + strcspn(rom + n + 1, "/");
+    char *dir = g_strndup(rom, len);
+    plat = p;
+    GPtrArray *recent = search_cache_load(query);
+    demo = !recent && tree_edition(dir, 0) == DEMO;
+    if (recent)
+      g_ptr_array_free(recent, TRUE);
+    plat = saved;
+    g_free(dir);
+  }
+  g_free(top);
+  return demo;
+}
+
 static gpointer worker(gpointer data) {
   Job *job = data;
-  char *query = job->query, *rom = NULL;
+  char *query = job->query, *rom = NULL, *demo = NULL;
   gboolean run_setup = job->run_setup;
   gboolean ignore_cache = job->ignore_cache;
   const Platform *found = NULL;
@@ -3444,6 +3813,8 @@ static gpointer worker(gpointer data) {
   g_free(job);
   if (!ignore_cache)
     rom = find_cached(query, &found);
+  if (rom && only_demo(rom, query, found) && online())
+    demo = g_steal_pointer(&rom);
   if (rom) {
     char *b = g_path_get_basename(rom);
     plat = found;
@@ -3464,6 +3835,7 @@ static gpointer worker(gpointer data) {
   ddg_blocked = ddg_recently_blocked();
   too_large = too_large_lim = 0;
   too_large_plat = NULL;
+  host_busy = 0;
   host_last = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
   host_limited = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   if (headless && !headless_one) {
@@ -3477,6 +3849,25 @@ static gpointer worker(gpointer data) {
   }
   if (itch)
     g_ptr_array_free(itch, TRUE);
+  if (demo && (!rom || edition == DEMO)) {
+    if (rom) {
+      char *top = rom_dir_for(found);
+      size_t n = strlen(top);
+      if (g_str_has_prefix(rom, top) && rom[n] == '/' &&
+          strchr(rom + n + 1, '/')) {
+        char *dir = g_strndup(rom, n + 1 + strcspn(rom + n + 1, "/"));
+        if (!g_str_has_prefix(demo, dir) || demo[strlen(dir)] != '/')
+          remove_tree(dir);
+        g_free(dir);
+      }
+      g_free(top);
+      g_free(rom);
+    }
+    rom = g_steal_pointer(&demo);
+    plat = found;
+    edition = DEMO;
+  }
+  g_free(demo);
   if (rom) {
     char *b = g_path_get_basename(rom);
     status("Playing %s (%s%s)", b, plat->name,
@@ -3526,6 +3917,31 @@ static gpointer worker(gpointer data) {
   return NULL;
 }
 
+static char *last_platform_path(void) {
+  return g_build_filename(g_get_user_state_dir(), "tinyhat", "homebrew-platform",
+                          NULL);
+}
+
+static void last_platform_save(void) {
+  char *path = last_platform_path(), *dir = g_path_get_dirname(path);
+  if (g_mkdir_with_parents(dir, 0755) == 0)
+    g_file_set_contents(path, plat->dir, -1, NULL);
+  g_free(dir);
+  g_free(path);
+}
+
+static size_t last_platform(void) {
+  char *path = last_platform_path(), *name = NULL;
+  size_t found = 0;
+  if (g_file_get_contents(path, &name, NULL, NULL))
+    for (size_t i = 0; i < G_N_ELEMENTS(platforms); i++)
+      if (radios[i] && !strcmp(platforms[i].dir, g_strstrip(name)))
+        found = i;
+  g_free(name);
+  g_free(path);
+  return found;
+}
+
 static void on_play(GtkWidget *w, gpointer data) {
   const char *q = gtk_editable_get_text(GTK_EDITABLE(entry));
   char *trimmed;
@@ -3551,6 +3967,7 @@ static void on_play(GtkWidget *w, gpointer data) {
       gtk_check_button_get_active(GTK_CHECK_BUTTON(ignore_cache_check));
   busy = TRUE;
   set_controls(FALSE);
+  last_platform_save();
   g_thread_unref(g_thread_new("tinyhat-play", worker, job));
 }
 
@@ -4097,7 +4514,7 @@ int main(int argc, char **argv) {
   ignore_cache_check =
       gtk_check_button_new_with_label("Ignore previously downloaded files");
   gtk_box_append(GTK_BOX(box), ignore_cache_check);
-  gtk_check_button_set_active(GTK_CHECK_BUTTON(radios[0]), TRUE);
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(radios[last_platform()]), TRUE);
   entry = gtk_entry_new();
   g_signal_connect(entry, "activate", G_CALLBACK(on_play), NULL);
   gtk_box_append(GTK_BOX(box), entry);

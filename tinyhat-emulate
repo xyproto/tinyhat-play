@@ -1,5 +1,4 @@
 #!/bin/sh
-export TINYHAT_GAME=1
 notice() {
 	if command -v tinyhat-notice >/dev/null 2>&1; then
 		tinyhat-notice "$1" 6
@@ -9,62 +8,29 @@ notice() {
 		echo "$1" >&2
 	fi
 }
-choose() {
-	if [ "${XDG_CURRENT_DESKTOP-}" = dwl ] && command -v fuzzel >/dev/null 2>&1; then
-		fuzzel --dmenu --prompt "$1 ❯ "
-	else
-		tinyhat-play --choose "$1"
-	fi
-}
 platform=${1-}
 emu=
 core=
-pattern=
 case $platform in
-nes) core=nestopia name="NES" pattern='\.(nes|fds|unf|unif)$' ;;
-snes) emu=zsnes name="Super Nintendo" pattern='\.(sfc|smc|fig|swc)$' ;;
-genesis) core=blastem name="Genesis" pattern='\.(md|gen|smd|bin)$' ;;
-sms) core=blastem name="Master System" pattern='\.(sms|gg)$' ;;
-gba) emu=mgba name="Game Boy Advance" pattern='\.(gba|gb|gbc)$' ;;
-c64) name="C64" pattern='\.(d64|d71|d81|g64|prg|t64|tap|crt|p00)$' ;;
-zx) core=fuse name="ZX Spectrum" pattern='\.(tap|tzx|z80|sna|szx|dsk|trd|scl|rzx)$' ;;
+nes) core=nestopia name="NES" ;;
+snes) emu=zsnes name="Super Nintendo" ;;
+genesis) core=blastem name="Genesis" ;;
+sms) core=blastem name="Master System" ;;
+gba) emu=mgba name="Game Boy Advance" ;;
+c64) name="C64" ;;
+zx) core=fuse name="ZX Spectrum" ;;
 *)
 	echo "usage: tinyhat-emulate nes|snes|genesis|sms|gba|c64|zx [game]" >&2
 	exit 1
 	;;
 esac
-case $platform in
-nes | snes) sub=$(printf '%s' "$platform" | tr a-z A-Z) ;;
-*) sub=$platform ;;
-esac
-dir=$HOME/roms/$sub
-mkdir -p "$dir"
 game=${2-}
-if [ -z "$game" ]; then
-	if [ "$platform" = genesis ] && command -v tinyhat-pick >/dev/null 2>&1; then
-		game=$(tinyhat-pick "$name game" "$dir") || exit 0
-		[ -n "$game" ] || exit 0
-	else
-		list=$(find "$dir" /media /run/media -maxdepth 4 -type f 2>/dev/null | grep -i -E "$pattern" | sort)
-		if [ "$platform" = c64 ] || [ "$platform" = zx ]; then
-			if [ -n "$list" ]; then
-				game=$(printf 'Start BASIC\n%s' "$list" | choose "$name") || exit 0
-				[ "$game" = "Start BASIC" ] && game=
-			fi
-		elif [ -z "$list" ] && [ "$platform" = snes ]; then
-			exec zsnes
-		elif [ -z "$list" ]; then
-			notice "Put $name games in ~/roms/$sub or on a USB stick"
-			exit 0
-		else
-			game=$(printf '%s\n' "$list" | choose "$name game") || exit 0
-			[ -n "$game" ] || exit 0
-		fi
-	fi
-fi
+[ -n "$game" ] || exec tinyhat-roms --platform "$platform"
+[ "$game" != --start ] || game=
+export TINYHAT_GAME=1
 export SDL_RENDER_DRIVER=${TINYHAT_SDL_RENDER:-opengles2,opengl,software}
 if [ -n "$emu" ]; then
-	exec "$emu" "$game"
+	exec "$emu" ${game:+"$game"}
 fi
 if [ -z "$core" ]; then
 	emu=x64sc

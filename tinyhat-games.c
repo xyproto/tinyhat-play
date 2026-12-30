@@ -672,7 +672,8 @@ static exe_facts exe_inspect(const char *path) {
   }
   guint32 pe = rd32(&f, 0x3c);
   e.kind = EXE_DOS;
-  if (pe >= 0x40 && need(&f, pe, 2) && memcmp(f.p + pe, "NE", 2) == 0)
+  if (pe >= 0x40 && need(&f, pe, 0x37) && memcmp(f.p + pe, "NE", 2) == 0 &&
+      f.p[pe + 0x36] != 1)
     e.kind = EXE_WIN16;
   if (pe >= 0x40 && need(&f, pe, 24) && memcmp(f.p + pe, "PE\0\0", 4) == 0) {
     e.kind = EXE_PE;
@@ -3310,9 +3311,9 @@ static const struct {
 } mapsetups[] = {
     {"Default", ""},
     {"Joystick", "joystick"},
-    {"Arrows + Space", "keys b=space a=space x=enter y=esc start=enter"},
-    {"Arrows + Ctrl/Alt", "keys b=ctrl a=alt x=space y=esc start=enter"},
-    {"Arrows + Enter", "keys b=enter a=esc x=space y=ctrl start=enter"},
+    {"Arrows + Space", "keys b=space a=space x=enter y=enter start=enter"},
+    {"Arrows + Ctrl/Alt", "keys b=ctrl a=alt x=space y=enter start=enter"},
+    {"Arrows + Enter", "keys b=enter a=alt x=space y=ctrl start=enter"},
     {"Own keys", NULL},
 };
 enum { MAP_JOYSTICK = 1, MAP_OWN = G_N_ELEMENTS(mapsetups) - 1 };

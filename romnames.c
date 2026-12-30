@@ -53,14 +53,14 @@ static const struct {
 static const struct {
   const char *plat, *label, *exts, *dirs;
 } platforms[] = {
-    {"nes", "NES", " nes fds unf unif ", " nes fc famicom fds "},
-    {"snes", "SNES", " sfc smc fig swc ", " snes sfc superfamicom "},
-    {"gb", "Game Boy", " gb gbc ", " gb gbc gameboy "},
-    {"gba", "Game Boy Advance", " gba ", " gba "},
+    {"nes", "NES", " nes fds unf unif ", " nes nesh fc famicom fds "},
+    {"snes", "SNES", " sfc smc fig swc ", " snes snesh sfc superfamicom "},
+    {"gb", "Game Boy", " gb gbc ", " gb gbc gbh gbch gameboy "},
+    {"gba", "Game Boy Advance", " gba ", " gba gbah "},
     {"genesis", "Mega Drive", " md gen smd ",
-     " genesis md megadrive mega-drive segagenesis "},
+     " genesis md megadrive mega-drive megadrive-japan segagenesis "},
     {"sms", "Master System", " sms gg ",
-     " sms gg mastersystem gamegear master-system "},
+     " sms gg mastersystem gamegear gamegearh master-system "},
     {"c64", "C64", " d64 d71 d81 g64 prg t64 crt p00 ", " c64 commodore64 "},
     {"zx", "ZX Spectrum", " tzx z80 sna szx trd scl rzx ",
      " zx zxspectrum spectrum "},
@@ -120,6 +120,18 @@ const char *rom_platform_of_file(const char *path) {
   g_free(word);
   g_free(ext);
   return found;
+}
+
+gboolean rom_name_is_vague(const char *name) {
+  static const char *const sure[] = {".nes", ".fds", ".sfc", ".smc", ".gb",
+                                     ".gbc", ".gba", ".zip", ".sms", ".gg",
+                                     ".bin", ".dsk",
+                                     ".d64", ".t64", ".tzx", ".z80"};
+  const char *dot = strrchr(name, '.');
+  for (guint i = 0; dot && i < G_N_ELEMENTS(sure); i++)
+    if (!g_ascii_strcasecmp(dot, sure[i]))
+      return FALSE;
+  return TRUE;
 }
 
 gboolean rom_content_ok(const char *path) {
