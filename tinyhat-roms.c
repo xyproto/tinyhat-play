@@ -39,12 +39,24 @@ static int cover_size = 72;
 
 static char nothing[] = "";
 static library_rom starters[] = {
-    {.path = nothing, .root = nothing, .platform = "c64",
-     .title = "Start BASIC", .sort = nothing, .version = nothing},
-    {.path = nothing, .root = nothing, .platform = "zx",
-     .title = "Start BASIC", .sort = nothing, .version = nothing},
-    {.path = nothing, .root = nothing, .platform = "snes",
-     .title = "Start ZSNES", .sort = nothing, .version = nothing},
+    {.path = nothing,
+     .root = nothing,
+     .platform = "c64",
+     .title = "Start BASIC",
+     .sort = nothing,
+     .version = nothing},
+    {.path = nothing,
+     .root = nothing,
+     .platform = "zx",
+     .title = "Start BASIC",
+     .sort = nothing,
+     .version = nothing},
+    {.path = nothing,
+     .root = nothing,
+     .platform = "snes",
+     .title = "Start ZSNES",
+     .sort = nothing,
+     .version = nothing},
 };
 
 static void rom_game_finalize(GObject *o) {
@@ -98,8 +110,8 @@ static GPtrArray *find_roots(void) {
 }
 
 static gboolean only_pictures(const char *dir) {
-  static const char *const names[] = {"images", "media", "snap", "videos",
-                                      "covers", "boxart"};
+  static const char *const names[] = {"images", "media",  "snap",
+                                      "videos", "covers", "boxart"};
   for (guint i = 0; i < G_N_ELEMENTS(names); i++)
     if (!g_ascii_strcasecmp(dir, names[i]))
       return TRUE;
@@ -789,7 +801,7 @@ static char *ago(gint64 when) {
 static char *drive_name(const char *root) {
   char *home = g_build_filename(g_get_home_dir(), "roms", NULL);
   char *base = g_path_get_basename(root);
-  const char *name = !strcmp(root, home)               ? "Home"
+  const char *name = !strcmp(root, home)                ? "Home"
                      : g_str_has_prefix(base, "mmcblk") ? "SD card"
                      : g_regex_match_simple("^sd[a-z]+[0-9]*$", base, 0, 0)
                          ? "USB stick"
@@ -801,7 +813,7 @@ static char *drive_name(const char *root) {
 }
 
 static char *cover_file(const char *rom) {
-  static const char *const dirs[] = {"images", "covers", "boxart",
+  static const char *const dirs[] = {"images",       "covers",       "boxart",
                                      "media/images", "media/covers", "."},
                            *const ends[] = {"-image.jpg", "-image.png", ".png",
                                             ".jpg", ".jpeg"};
@@ -811,8 +823,8 @@ static char *cover_file(const char *rom) {
     *dot = '\0';
   for (guint d = 0; d < G_N_ELEMENTS(dirs) && !found; d++) {
     char *in = g_build_filename(dir, dirs[d], NULL);
-    for (guint e = 0;
-         e < G_N_ELEMENTS(ends) && !found && access(in, X_OK) == 0; e++) {
+    for (guint e = 0; e < G_N_ELEMENTS(ends) && !found && access(in, X_OK) == 0;
+         e++) {
       char *path = g_strconcat(in, "/", stem, ends[e], NULL);
       if (access(path, R_OK) == 0)
         found = path;

@@ -1456,8 +1456,8 @@ static int host_is(const char *host, const char *domain) {
 
 static int skip_host(const char *url) {
   char *h = url_host(url);
-  int skip = !h || !h[0] || host_is(h, "duckduckgo.com") ||
-             host_is(h, "bsky.app");
+  int skip =
+      !h || !h[0] || host_is(h, "duckduckgo.com") || host_is(h, "bsky.app");
   g_free(h);
   return skip;
 }
@@ -3153,7 +3153,8 @@ static char *install(const char *query, Candidate *c, const char *work) {
     return NULL;
   }
   {
-    curl_off_t size = c->size > 0 ? c->size : remote_size(url), lim = (curl_off_t)plat->max;
+    curl_off_t size = c->size > 0 ? c->size : remote_size(url),
+               lim = (curl_off_t)plat->max;
     int ram;
     long long have = room(work, &ram);
     char *what;
@@ -3406,8 +3407,7 @@ static char *try_candidates(GPtrArray *cands, const char *query) {
       continue;
     if (held_demo && c->score < least && !name_rank(c, query))
       continue;
-    if (held_demo &&
-        (more-- <= 0 || g_get_monotonic_time() > held_until))
+    if (held_demo && (more-- <= 0 || g_get_monotonic_time() > held_until))
       break;
     gboolean held = held_demo != NULL;
     work = g_build_filename(cdir, "work-XXXXXX", NULL);
@@ -3918,8 +3918,8 @@ static gpointer worker(gpointer data) {
 }
 
 static char *last_platform_path(void) {
-  return g_build_filename(g_get_user_state_dir(), "tinyhat", "homebrew-platform",
-                          NULL);
+  return g_build_filename(g_get_user_state_dir(), "tinyhat",
+                          "homebrew-platform", NULL);
 }
 
 static void last_platform_save(void) {

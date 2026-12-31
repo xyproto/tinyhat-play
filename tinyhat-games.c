@@ -1538,16 +1538,16 @@ typedef struct {
 } offer;
 
 static const char *platform_order[] = {
-    "dos",   "scummvm", "nes",   "genesis", "gba",   "c64", "chip8",
+    "dos",   "scummvm", "nes",   "genesis", "gba",   "c64",       "chip8",
     "linux", "windows", "win64", "win32",   "win16", "tinywin16", NULL};
 
 static const char *platform_label(const char *plat) {
   static const char *names[][2] = {
-      {"windows", "Windows"}, {"win64", "Windows"},   {"win32", "Windows"},
-      {"win16", "Windows"},   {"dos", "DOS"},         {"scummvm", "ScummVM"},
-      {"nes", "NES"},         {"genesis", "Genesis"}, {"gba", "Game Boy"},
-      {"c64", "C64"},         {"chip8", "CHIP-8"},    {"linux", "Linux"},
-      {"snes", "SNES"},       {"tic80", "TIC-80"},    {"sms", "Master System"},
+      {"windows", "Windows"}, {"win64", "Windows"},    {"win32", "Windows"},
+      {"win16", "Windows"},   {"dos", "DOS"},          {"scummvm", "ScummVM"},
+      {"nes", "NES"},         {"genesis", "Genesis"},  {"gba", "Game Boy"},
+      {"c64", "C64"},         {"chip8", "CHIP-8"},     {"linux", "Linux"},
+      {"snes", "SNES"},       {"tic80", "TIC-80"},     {"sms", "Master System"},
       {"zx", "ZX Spectrum"},  {"tinywin16", "Windows"}};
   for (guint i = 0; plat && i < G_N_ELEMENTS(names); i++)
     if (strcmp(plat, names[i][0]) == 0)

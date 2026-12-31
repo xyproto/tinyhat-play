@@ -123,10 +123,9 @@ const char *rom_platform_of_file(const char *path) {
 }
 
 gboolean rom_name_is_vague(const char *name) {
-  static const char *const sure[] = {".nes", ".fds", ".sfc", ".smc", ".gb",
-                                     ".gbc", ".gba", ".zip", ".sms", ".gg",
-                                     ".bin", ".dsk",
-                                     ".d64", ".t64", ".tzx", ".z80"};
+  static const char *const sure[] = {
+      ".nes", ".fds", ".sfc", ".smc", ".gb",  ".gbc", ".gba", ".zip",
+      ".sms", ".gg",  ".bin", ".dsk", ".d64", ".t64", ".tzx", ".z80"};
   const char *dot = strrchr(name, '.');
   for (guint i = 0; dot && i < G_N_ELEMENTS(sure); i++)
     if (!g_ascii_strcasecmp(dot, sure[i]))
