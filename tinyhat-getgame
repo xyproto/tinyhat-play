@@ -15,6 +15,7 @@ entry() {
 	scummvm) dir=${XDG_DATA_HOME:-$HOME/.local/share}/tinyhat/scummvm/$run ;;
 	nes) dir=$HOME/roms/NES ;;
 	snes) dir=$HOME/roms/SNES ;;
+	tinywin16) dir=$HOME/roms/win16/$(printf '%s' "$title" | tr -c 'A-Za-z0-9\n' '_') ;;
 	*) dir=$HOME/roms/$plat ;;
 	esac
 	target=$dir/$run
@@ -84,6 +85,7 @@ play() {
 	[ -e "$target" ] || { echo "tinyhat-getgame: $title is not installed" >&2; exit 1; }
 	case $plat in
 	chip8) exec octo-run "$target" ;;
+	tinywin16) cd "$dir" && exec tinywin16 "$target" ;;
 	dos) exec tinyhat-dosbox "$target" ;;
 	scummvm) exec scummvm --path="$dir" --auto-detect ;;
 	*) exec tinyhat-emulate "$plat" "$target" ;;
@@ -111,7 +113,7 @@ files() {
 		setup=${XDG_CACHE_HOME:-$HOME/.cache}/tinyhat/dos-setup/${dir##*/}
 		[ ! -e "$setup" ] || printf '%s\n' "$setup"
 		;;
-	scummvm) [ ! -e "$dir" ] || printf '%s\n' "$dir" ;;
+	scummvm | tinywin16) [ ! -e "$dir" ] || printf '%s\n' "$dir" ;;
 	*)
 		[ ! -e "$target" ] || printf '%s\n' "$target"
 		stem=${run%.*}

@@ -1539,7 +1539,7 @@ typedef struct {
 
 static const char *platform_order[] = {
     "dos",   "scummvm", "nes",   "genesis", "gba",   "c64", "chip8",
-    "linux", "windows", "win64", "win32",   "win16", NULL};
+    "linux", "windows", "win64", "win32",   "win16", "tinywin16", NULL};
 
 static const char *platform_label(const char *plat) {
   static const char *names[][2] = {
@@ -1548,7 +1548,7 @@ static const char *platform_label(const char *plat) {
       {"nes", "NES"},         {"genesis", "Genesis"}, {"gba", "Game Boy"},
       {"c64", "C64"},         {"chip8", "CHIP-8"},    {"linux", "Linux"},
       {"snes", "SNES"},       {"tic80", "TIC-80"},    {"sms", "Master System"},
-      {"zx", "ZX Spectrum"}};
+      {"zx", "ZX Spectrum"},  {"tinywin16", "Windows"}};
   for (guint i = 0; plat && i < G_N_ELEMENTS(names); i++)
     if (strcmp(plat, names[i][0]) == 0)
       return names[i][1];
@@ -1655,6 +1655,8 @@ static gboolean offer_fits(const offer *o) {
     return have("scummvm");
   if (strcmp(p, "chip8") == 0)
     return have("octo-run");
+  if (strcmp(p, "tinywin16") == 0)
+    return have("tinywin16");
   if (strcmp(p, "linux") == 0)
     return have("tipi");
   return have("tinyhat-emulate");
@@ -4233,6 +4235,8 @@ static const char *platform_icon_name(game *g) {
     if (!*plat || strcmp(plat, "windows") == 0)
       return "win32";
   }
+  if (strcmp(plat, "tinywin16") == 0)
+    return "win16";
   for (int i = 0; known[i]; i++)
     if (strcmp(plat, known[i]) == 0)
       return known[i];
