@@ -1,4 +1,5 @@
 #include "library.h"
+#include "programs.h"
 #include "romnames.h"
 #include <dirent.h>
 #include <gio/gunixmounts.h>
@@ -7,9 +8,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define PAD_KEYS "b=enter a=esc x=f2 y=keyboard back=f3 l=pageup r=pagedown"
+#define PAD_KEYS                                                               \
+  "b=enter a=esc x=f2 y=keyboard back=f3 l=left r=right "                      \
+  "l2=pageup r2=pagedown"
 #define MAX_DEPTH 6
 #define MAX_COVERS 400
+#define BUNDLED "/usr/share/games"
 
 typedef struct {
   GObject parent;
@@ -25,8 +29,8 @@ typedef struct {
 } scan_result;
 
 static GtkApplication *app;
-static GtkWidget *win, *view, *tabs, *tabs_scroll, *search, *pages, *status,
-    *hints, *heading;
+static GtkWidget *win, *view, *view_scroll, *tabs, *tabs_scroll, *search,
+    *pages, *status, *hints, *heading;
 static GListStore *store;
 static GtkSingleSelection *selection;
 static GPtrArray *roms, *all, *tab_ids;
@@ -94,6 +98,18 @@ static gboolean favorite(const RomGame *g) {
   return FALSE;
 }
 
+static gboolean have(const char *program) {
+  char *path = g_find_program_in_path(program);
+  gboolean found = path != NULL;
+  g_free(path);
+  return found;
+}
+
+static char *scummvm_ini(void) {
+  return g_build_filename(g_get_user_config_dir(), "scummvm", "scummvm.ini",
+                          NULL);
+}
+
 static GPtrArray *find_roots(void) {
   GPtrArray *roots = g_ptr_array_new_with_free_func(g_free);
   g_ptr_array_add(roots, g_build_filename(g_get_home_dir(), "roms", NULL));
@@ -105,6 +121,12 @@ static GPtrArray *find_roots(void) {
       g_ptr_array_add(roots, g_strdup(path));
   }
   g_list_free_full(mounts, (GDestroyNotify)g_unix_mount_entry_free);
+  if (have("scummvm")) {
+    g_ptr_array_add(roots, g_strdup(BUNDLED));
+    g_ptr_array_add(roots, g_build_filename(g_get_user_data_dir(), "tinyhat",
+                                            "scummvm", NULL));
+    g_ptr_array_add(roots, scummvm_ini());
+  }
   g_ptr_array_add(roots, NULL);
   return roots;
 }
@@ -133,6 +155,161 @@ static gboolean is_numbered(DIR *d) {
   return with >= 10 && with > without;
 }
 
+static void add_rom(GPtrArray *out, const char *path, const char *platform,
+                    const char *filename) {
+  rom_name name = {0};
+  rom_name_parse(filename, &name);
+  library_rom *r = g_new0(library_rom, 1);
+  r->path = g_strdup(path);
+  r->platform = g_strdup(platform);
+  r->title = g_strdup(name.title);
+  r->sort = g_strdup(name.sort);
+  r->version = g_strdup(name.version);
+  r->rank = name.rank;
+  rom_name_clear(&name);
+  g_ptr_array_add(out, r);
+}
+
+static void add_game(GPtrArray *out, const char *path, const char *platform,
+                     const char *name) {
+  char *whole = g_strconcat(name, ".", NULL);
+  add_rom(out, path, platform, whole);
+  g_free(whole);
+}
+
+static gboolean is_system(DIR *d) {
+  static const char *const names[] = {"command.com",  "format.com", "himem.sys",
+                                      "explorer.exe", "system32",   "win.com"};
+  gboolean found = FALSE;
+  for (struct dirent *e; !found && (e = readdir(d));)
+    for (guint i = 0; i < G_N_ELEMENTS(names) && !found; i++)
+      found = !g_ascii_strcasecmp(e->d_name, names[i]);
+  rewinddir(d);
+  return found;
+}
+
+static gboolean can_run(int kind) {
+  return kind == DOS_PROGRAM     ? have("dosbox-x")
+         : kind == WIN16_PROGRAM ? have("tinywin16") || have("wine")
+                                 : have("wine");
+}
+
+static char *main_program(const char *path, const char *name, int kind) {
+  char *best = NULL, *base, word[256];
+  int rank = 0, depth = 0;
+  if (g_file_test(path, G_FILE_TEST_IS_DIR)) {
+    dos_scan(path, 0, kind, name, name, &best, &rank, &depth);
+    return best;
+  }
+  base = stem(name);
+  norm(base, word, sizeof word);
+  g_free(base);
+  gboolean ok = ext_in(name, kind ? " exe " : " exe com bat ") &&
+                !dos_junk(word) &&
+                (kind ? pe_header_ok(path, kind) : dos_file_ok(path));
+  return ok ? g_strdup(path) : NULL;
+}
+
+static void scan_programs(DIR *d, const char *dir, const char *platform,
+                          GPtrArray *out) {
+  gboolean dos = !strcmp(platform, "dos");
+  for (struct dirent *e; (e = readdir(d));) {
+    const char *n = e->d_name;
+    char *path = g_build_filename(dir, n, NULL);
+    if (*n != '.' && e->d_type != DT_LNK && !only_pictures(n) &&
+        g_utf8_validate(path, -1, NULL)) {
+      int kind = dos ? DOS_PROGRAM : WINDOWS_PROGRAM;
+      char *program = can_run(kind) ? main_program(path, n, kind) : NULL;
+      if (!dos && !program && can_run(WIN16_PROGRAM))
+        program = main_program(path, n, kind = WIN16_PROGRAM);
+      if (program && g_utf8_validate(program, -1, NULL))
+        (strcmp(program, path) ? add_game : add_rom)(out, program,
+                                                     dos ? "dos"
+                                                     : kind == WIN16_PROGRAM
+                                                         ? "win16"
+                                                         : "win32",
+                                                     n);
+      g_free(program);
+    }
+    g_free(path);
+  }
+}
+
+static void scan_adventures(DIR *d, const char *dir, GPtrArray *out) {
+  static const char *const other[] = {"extra", "extras", "saves", "themes",
+                                      "icons"};
+  for (struct dirent *e; (e = readdir(d));) {
+    const char *n = e->d_name;
+    char *path = g_build_filename(dir, n, NULL);
+    gboolean game = *n != '.' && e->d_type != DT_LNK && !only_pictures(n) &&
+                    g_utf8_validate(path, -1, NULL) &&
+                    g_file_test(path, G_FILE_TEST_IS_DIR);
+    for (guint i = 0; i < G_N_ELEMENTS(other) && game; i++)
+      game = g_ascii_strcasecmp(n, other[i]) != 0;
+    if (game)
+      add_game(out, path, "scummvm", n);
+    g_free(path);
+  }
+}
+
+static gboolean scan_games(const char *dir, const char *platform,
+                           GPtrArray *out) {
+  gboolean adventures = !strcmp(platform, "scummvm");
+  if (!adventures && strcmp(platform, "dos") && strcmp(platform, "win32") &&
+      strcmp(platform, "win16"))
+    return FALSE;
+  DIR *d = opendir(dir);
+  if (d && adventures && have("scummvm"))
+    scan_adventures(d, dir, out);
+  else if (d && !adventures && !is_system(d))
+    scan_programs(d, dir, platform, out);
+  if (d)
+    closedir(d);
+  return TRUE;
+}
+
+static char *scan_ini(const char *ini, const char *wanted, GPtrArray *out) {
+  char *text = NULL, *target = NULL, *path = NULL, *title = NULL, *found = NULL;
+  g_file_get_contents(ini, &text, NULL, NULL);
+  char **lines = g_strsplit(text ? text : "", "\n", -1);
+  for (guint i = 0;; i++) {
+    char *l = lines[i] ? g_strchomp(lines[i]) : NULL;
+    if (l && *l != '[') {
+      if (g_str_has_prefix(l, "path=")) {
+        g_free(path);
+        path = g_canonicalize_filename(l + 5, "/");
+      } else if (g_str_has_prefix(l, "description=")) {
+        g_free(title);
+        title = g_strdup(l + 12);
+      }
+      continue;
+    }
+    if (target && path && g_utf8_validate(path, -1, NULL)) {
+      if (wanted && !found && !strcmp(path, wanted))
+        found = g_strdup(target);
+      if (out && g_file_test(path, G_FILE_TEST_IS_DIR))
+        add_game(out, path, "scummvm", title && *title ? title : target);
+    }
+    g_clear_pointer(&target, g_free);
+    g_clear_pointer(&path, g_free);
+    g_clear_pointer(&title, g_free);
+    if (!l)
+      break;
+    target = g_strndup(l + 1, strcspn(l + 1, "]"));
+  }
+  g_strfreev(lines);
+  g_free(text);
+  return found;
+}
+
+static void scan_bundled(GPtrArray *out) {
+  static const char *const games[][2] = {
+      {BUNDLED "/bass", "Beneath a Steel Sky"}, {BUNDLED "/soltys", "Soltys"}};
+  for (guint i = 0; i < G_N_ELEMENTS(games); i++)
+    if (g_file_test(games[i][0], G_FILE_TEST_IS_DIR))
+      add_game(out, games[i][0], "scummvm", games[i][1]);
+}
+
 static void scan_dir(const char *dir, int depth, GPtrArray *out) {
   DIR *d = opendir(dir);
   struct dirent *e;
@@ -152,21 +329,13 @@ static void scan_dir(const char *dir, int depth, GPtrArray *out) {
       file = ok && S_ISREG(st.st_mode);
     }
     if (folder && depth < MAX_DEPTH && !(depth && only_pictures(n))) {
-      scan_dir(path, depth + 1, out);
+      plat = rom_platform_of_folder(n);
+      if (!plat || !scan_games(path, plat, out))
+        scan_dir(path, depth + 1, out);
     } else if (file && g_utf8_validate(path, -1, NULL) &&
                (plat = rom_platform_of_file(path)) &&
                (!rom_name_is_vague(n) || rom_content_ok(path))) {
-      rom_name name = {0};
-      rom_name_parse(numbered && has_number(n) ? n + 4 : n, &name);
-      library_rom *r = g_new0(library_rom, 1);
-      r->path = g_strdup(path);
-      r->platform = g_strdup(plat);
-      r->title = g_strdup(name.title);
-      r->sort = g_strdup(name.sort);
-      r->version = g_strdup(name.version);
-      r->rank = name.rank;
-      rom_name_clear(&name);
-      g_ptr_array_add(out, r);
+      add_rom(out, path, plat, numbered && has_number(n) ? n + 4 : n);
     }
     g_free(path);
   }
@@ -175,11 +344,17 @@ static void scan_dir(const char *dir, int depth, GPtrArray *out) {
 }
 
 static GPtrArray *scan_root(const char *root) {
-  if (access(root, R_OK | X_OK) != 0)
+  if (access(root, R_OK) != 0)
     return NULL;
   GPtrArray *list =
       g_ptr_array_new_with_free_func((GDestroyNotify)library_rom_free);
-  scan_dir(root, 0, list);
+  if (!strcmp(root, BUNDLED))
+    scan_bundled(list);
+  else if (g_str_has_suffix(root, "/scummvm.ini"))
+    scan_ini(root, NULL, list);
+  else if (!g_str_has_suffix(root, "/scummvm") ||
+           !scan_games(root, "scummvm", list))
+    scan_dir(root, 0, list);
   return list;
 }
 
@@ -263,8 +438,9 @@ static void update_status(void) {
     gtk_label_set_text(GTK_LABEL(heading), inside->versions[0]->title);
   } else if (!roms->len) {
     title = scanning ? "Looking for games…" : "No games found yet";
-    text = "Games in ~/roms and on SD cards and USB sticks are listed here, "
-           "for example from a folder named roms.";
+    text = "Games in ~/roms and on SD cards and USB sticks are listed here. "
+           "DOS, Windows and ScummVM games go in folders named dos, windows "
+           "and scummvm.";
   } else if (filter->len) {
     title = "No games match the search";
   } else if (!strcmp(tab, "recent")) {
@@ -284,7 +460,7 @@ static void update_status(void) {
   char *h =
       n ? g_strdup_printf(
               has_pad ? "B  Play    A  %s    Y  Search    X  Favourite"
-                        "    L R  Letter%s"
+                        "    L R  Tab%s"
                       : "Enter  Play    Esc  %s    F2  Favourite%s    Type to "
                         "search",
               back,
@@ -559,8 +735,27 @@ static void play(void) {
     return;
   }
   const char *emu = !strcmp(r->platform, "gb") ? "gba" : r->platform;
-  const char *argv[] = {"tinyhat-emulate", emu,
-                        starter(g) ? "--start" : r->path, NULL};
+  const char *command[6] = {"tinyhat-run", "-n", r->title, "tinyhat-emulate",
+                            emu, starter(g) ? "--start" : r->path};
+  const char *args[7] = {0};
+  memcpy(args, command, sizeof(command));
+  const char **argv = args + 3;
+  gboolean program = !strcmp(emu, "dos") || g_str_has_prefix(emu, "win");
+  char *target = NULL, *dir = program ? g_path_get_dirname(r->path) : NULL;
+  if (program) {
+    argv[0] = have("tinyhat-dosbox") ? "tinyhat-dosbox"
+              : strcmp(emu, "dos")   ? "wine"
+                                     : "dosbox-x";
+    argv[1] = r->path;
+    argv[2] = NULL;
+  } else if (!strcmp(emu, "scummvm")) {
+    char *ini = scummvm_ini();
+    target = scan_ini(ini, r->path, NULL);
+    g_free(ini);
+    argv[0] = have("tinyhat-scummvm") ? "tinyhat-scummvm" : "scummvm";
+    argv[1] = target ? target : "--auto-detect";
+    argv[2] = target ? NULL : (target = g_strconcat("--path=", r->path, NULL));
+  }
   if (!strcmp(emu, "tic80") || !strcmp(emu, "chip8")) {
     argv[0] = strcmp(emu, "tic80") ? "octo-run" : "tic80";
     argv[1] = r->path;
@@ -570,11 +765,16 @@ static void play(void) {
   g_subprocess_launcher_unsetenv(l, "TINYHAT_PAD");
   g_subprocess_launcher_unsetenv(l, "TINYHAT_PAD_KEYS");
   g_subprocess_launcher_setenv(l, "TINYHAT_GAME", "1", TRUE);
+  if (dir)
+    g_subprocess_launcher_set_cwd(l, dir);
   GError *err = NULL;
-  GSubprocess *p = g_subprocess_launcher_spawnv(l, argv, &err);
+  GSubprocess *p = g_subprocess_launcher_spawnv(
+      l, have("tinyhat-run") ? args : argv, &err);
   g_object_unref(l);
+  g_free(target);
+  g_free(dir);
   if (!p) {
-    message("The emulator could not be started", err->message);
+    message("The game could not be started", err->message);
     g_error_free(err);
     return;
   }
@@ -654,33 +854,15 @@ static void step_tab(int by) {
     }
 }
 
-static char letter_at(guint i) {
-  RomGame *g = g_list_model_get_item(G_LIST_MODEL(store), i);
-  char c = g->versions[0]->sort[0];
-  g_object_unref(g);
-  return g_ascii_isdigit(c) ? '0' : c;
-}
-
-static void step_letter(int by) {
-  guint n = g_list_model_get_n_items(G_LIST_MODEL(store));
-  guint i = gtk_single_selection_get_selected(selection);
-  if (!n || i >= n)
-    return;
-  if (inside || (!strcmp(tab, "recent") && !filter->len)) {
-    select_at(by > 0 ? MIN(i + 8, n - 1) : i > 8 ? i - 8 : 0);
-    return;
-  }
-  char c = letter_at(i);
-  if (by > 0) {
-    while (i < n - 1 && letter_at(i) == c)
-      i++;
-  } else {
-    if (i && letter_at(i - 1) != c)
-      c = letter_at(--i);
-    while (i && letter_at(i - 1) == c)
-      i--;
-  }
-  select_at(i);
+static void step_page(int by) {
+  GtkAdjustment *a =
+      gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(view_scroll));
+  double whole = gtk_adjustment_get_upper(a);
+  int n = (int)g_list_model_get_n_items(G_LIST_MODEL(store)),
+      pos = (int)gtk_single_selection_get_selected(selection),
+      rows = whole > 0 ? (int)(gtk_adjustment_get_page_size(a) * n / whole) : 1;
+  if (n)
+    select_at((guint)CLAMP(pos + by * MAX(1, rows - 1), 0, n - 1));
 }
 
 static void move(int by) {
@@ -736,10 +918,10 @@ static gboolean key_pressed(GtkEventControllerKey *k, guint key, guint code,
     step_tab(1);
     return TRUE;
   case GDK_KEY_Page_Up:
-    step_letter(-1);
+    step_page(-1);
     return TRUE;
   case GDK_KEY_Page_Down:
-    step_letter(1);
+    step_page(1);
     return TRUE;
   case GDK_KEY_Return:
   case GDK_KEY_KP_Enter:
@@ -798,17 +980,23 @@ static char *ago(gint64 when) {
   return g_strdup_printf("played %d months ago", (int)(days / 30));
 }
 
-static char *drive_name(const char *root) {
-  char *home = g_build_filename(g_get_home_dir(), "roms", NULL);
+static char *drive_name(const library_rom *r) {
+  const char *home = g_get_home_dir(), *in = r->path + strlen(home);
+  char *root = g_strdup(r->root);
+  if (g_str_has_prefix(r->path, "/media/")) {
+    g_free(root);
+    root = g_strndup(r->path, 7 + strcspn(r->path + 7, "/"));
+  }
   char *base = g_path_get_basename(root);
-  const char *name = !strcmp(root, home)                ? "Home"
-                     : g_str_has_prefix(base, "mmcblk") ? "SD card"
+  const char *name = g_str_has_prefix(r->path, home) && *in == '/' ? "Home"
+                     : g_str_has_prefix(r->path, "/usr/")          ? "Tiny Hat"
+                     : g_str_has_prefix(base, "mmcblk")            ? "SD card"
                      : g_regex_match_simple("^sd[a-z]+[0-9]*$", base, 0, 0)
                          ? "USB stick"
                          : base;
   char *drive = g_strdup(name);
   g_free(base);
-  g_free(home);
+  g_free(root);
   return drive;
 }
 
@@ -994,7 +1182,7 @@ static void row_bind(GtkSignalListItemFactory *f, GtkListItem *item,
   } else {
     gtk_label_set_text(GTK_LABEL(title), g->versions[0]->title);
     if (!starter(g)) {
-      char *drive = drive_name(r->root);
+      char *drive = drive_name(r);
       g_string_append(d, drive);
       g_free(drive);
     }
@@ -1029,6 +1217,11 @@ static void row_activated(GtkListView *v, guint pos, gpointer data) {
 }
 
 static gboolean pad_present(void) {
+  g_autofree char *state = NULL,
+                  *path = g_build_filename(g_get_user_runtime_dir(), "tinyhat",
+                                           "state", "gamepad", NULL);
+  if (g_file_get_contents(path, &state, NULL, NULL))
+    return *state == '1';
   GDir *d = g_dir_open("/dev/input", 0, NULL);
   const char *n;
   gboolean found = FALSE;
@@ -1121,10 +1314,10 @@ static void build_window(void) {
   view = gtk_list_view_new(GTK_SELECTION_MODEL(g_object_ref(selection)), f);
   gtk_widget_add_css_class(view, "roms");
   g_signal_connect(view, "activate", G_CALLBACK(row_activated), NULL);
-  GtkWidget *scroll = gtk_scrolled_window_new();
-  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER,
-                                 GTK_POLICY_AUTOMATIC);
-  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), view);
+  view_scroll = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(view_scroll),
+                                 GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(view_scroll), view);
 
   status = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
   gtk_widget_set_valign(status, GTK_ALIGN_CENTER);
@@ -1133,7 +1326,7 @@ static void build_window(void) {
 
   pages = gtk_stack_new();
   gtk_widget_set_vexpand(pages, TRUE);
-  gtk_stack_add_named(GTK_STACK(pages), scroll, "list");
+  gtk_stack_add_named(GTK_STACK(pages), view_scroll, "list");
   gtk_stack_add_named(GTK_STACK(pages), status, "status");
   gtk_box_append(GTK_BOX(box), pages);
 

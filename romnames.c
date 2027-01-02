@@ -64,22 +64,31 @@ static const struct {
     {"c64", "C64", " d64 d71 d81 g64 prg t64 crt p00 ", " c64 commodore64 "},
     {"zx", "ZX Spectrum", " tzx z80 sna szx trd scl rzx ",
      " zx zxspectrum spectrum "},
-    {"tic80", "TIC-80", " tic ", " tic80 tic-80 "},
-    {"chip8", "CHIP-8", " ch8 sc8 xo8 ", " chip8 chip-8 "},
+    {"tic80", "TIC-80", " tic tic80 ", " tic80 tic-80 "},
+    {"chip8", "CHIP-8", " ch8 c8 sc8 xo8 ", " chip8 chip-8 "},
+    {"dos", "DOS", "", " dos msdos ms-dos "},
+    {"win32", "Windows", "", " windows win32 win64 "},
+    {"win16", "Windows 3", "", " win16 win3x "},
+    {"scummvm", "ScummVM", "", " scummvm "},
 };
+
+const char *rom_platform_of_folder(const char *name) {
+  char *lower = g_ascii_strdown(name, -1);
+  char *word = g_strdup_printf(" %s ", lower);
+  const char *found = NULL;
+  for (guint p = 0; *lower && p < G_N_ELEMENTS(platforms) && !found; p++)
+    if (strstr(platforms[p].dirs, word))
+      found = platforms[p].plat;
+  g_free(word);
+  g_free(lower);
+  return found;
+}
 
 static const char *in_dirs(const char *path) {
   char **parts = g_strsplit(path, "/", -1);
   const char *found = NULL;
-  for (int i = (int)g_strv_length(parts) - 2; i >= 0 && !found; i--) {
-    char *lower = g_ascii_strdown(parts[i], -1);
-    char *word = g_strdup_printf(" %s ", lower);
-    for (guint p = 0; *lower && p < G_N_ELEMENTS(platforms) && !found; p++)
-      if (strstr(platforms[p].dirs, word))
-        found = platforms[p].plat;
-    g_free(word);
-    g_free(lower);
-  }
+  for (int i = (int)g_strv_length(parts) - 2; i >= 0 && !found; i--)
+    found = rom_platform_of_folder(parts[i]);
   g_strfreev(parts);
   return found;
 }
@@ -99,7 +108,7 @@ const char *rom_platform_of_file(const char *path) {
   const char *base = strrchr(path, '/');
   base = base ? base + 1 : path;
   const char *dot = strrchr(base, '.');
-  if (!dot || dot == base || strlen(dot) > 5)
+  if (!dot || dot == base || strlen(dot) > 6)
     return NULL;
   char *ext = g_ascii_strdown(dot + 1, -1);
   char *word = g_strdup_printf(" %s ", ext);

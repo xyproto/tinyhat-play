@@ -9,14 +9,14 @@ SCRIPTS = tinyhat-emulate tinyhat-getgame
 
 all: $(PROGRAMS)
 
-tinyhat-play: tinyhat-play.c library.c library.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) $$($(PKG_CONFIG) --cflags gtk4 libcurl libarchive sqlite3) -o $@ tinyhat-play.c library.c $(LDFLAGS) $$($(PKG_CONFIG) --libs gtk4 libcurl libarchive sqlite3)
+tinyhat-play: tinyhat-play.c programs.c programs.h library.c library.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $$($(PKG_CONFIG) --cflags gtk4 libcurl libarchive sqlite3) -o $@ tinyhat-play.c programs.c library.c $(LDFLAGS) $$($(PKG_CONFIG) --libs gtk4 libcurl libarchive sqlite3)
 
 tinyhat-games: tinyhat-games.c library.c library.h
 	$(CC) -std=gnu23 $(CPPFLAGS) $(CFLAGS) $$($(PKG_CONFIG) --cflags gtk4 sqlite3) -o $@ tinyhat-games.c library.c $(LDFLAGS) $$($(PKG_CONFIG) --libs gtk4 sqlite3)
 
-tinyhat-roms: tinyhat-roms.c romnames.c romnames.h library.c library.h
-	$(CC) -std=gnu23 $(CPPFLAGS) $(CFLAGS) $$($(PKG_CONFIG) --cflags gtk4 gio-unix-2.0 sqlite3) -o $@ tinyhat-roms.c romnames.c library.c $(LDFLAGS) $$($(PKG_CONFIG) --libs gtk4 gio-unix-2.0 sqlite3)
+tinyhat-roms: tinyhat-roms.c romnames.c romnames.h programs.c programs.h library.c library.h
+	$(CC) -std=gnu23 $(CPPFLAGS) $(CFLAGS) $$($(PKG_CONFIG) --cflags gtk4 gio-unix-2.0 sqlite3) -o $@ tinyhat-roms.c romnames.c programs.c library.c $(LDFLAGS) $$($(PKG_CONFIG) --libs gtk4 gio-unix-2.0 sqlite3)
 
 tinyhat-retro: tinyhat-retro.c libretro.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I. $$($(PKG_CONFIG) --cflags sdl3) -o $@ tinyhat-retro.c $(LDFLAGS) $$($(PKG_CONFIG) --libs sdl3)

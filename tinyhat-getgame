@@ -49,7 +49,7 @@ install() {
 	tmp=$(mktemp -d) || exit 1
 	trap 'rm -rf "$tmp"' EXIT
 	echo "Downloading $title from $url"
-	curl -fsSL --max-time 900 -o "$tmp/$file" "$url" || { echo "tinyhat-getgame: could not download $url" >&2; exit 1; }
+	curl -fsSL --max-time 900 -o "$tmp/$file" "$url" || { code=$?; echo "tinyhat-getgame: could not download $url" >&2; exit $code; }
 	echo "$sum  $tmp/$file" | sha256sum -c --status || { echo "tinyhat-getgame: $file is not the expected file" >&2; exit 1; }
 	case $file in
 	*.zip | *.rar)

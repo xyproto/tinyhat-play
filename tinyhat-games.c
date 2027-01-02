@@ -35,7 +35,7 @@ typedef struct {
   GSubprocess *proc;
   gint64 played, started, last;
   GdkTexture *icon;
-  GtkWidget *card, *play, *timelabel, *shield;
+  GtkWidget *card, *play, *setup, *timelabel, *shield;
 } game;
 
 typedef enum { STEP_RUN, STEP_FN } step_kind;
@@ -137,6 +137,16 @@ static void alert(const char *title, const char *detail) {
     gtk_alert_dialog_set_detail(d, detail);
   gtk_alert_dialog_show(d, GTK_WINDOW(win));
   g_object_unref(d);
+}
+
+enum { NO_HOST = 6, NO_CONNECTION = 7 };
+
+static const char *failure_text(const GError *err) {
+  if (g_error_matches(err, G_SPAWN_EXIT_ERROR, NO_HOST) ||
+      g_error_matches(err, G_SPAWN_EXIT_ERROR, NO_CONNECTION))
+    return "An internet connection is needed. Connect to a network, then try "
+           "again.";
+  return err ? err->message : "";
 }
 
 static gboolean is_x86_64(void) {
@@ -707,50 +717,6 @@ static exe_facts exe_inspect(const char *path) {
   return e;
 }
 
-static gboolean online(void) {
-  char *text = NULL;
-  gboolean found = FALSE;
-  if (g_file_get_contents("/proc/net/route", &text, NULL, NULL)) {
-    char **lines = g_strsplit(text, "\n", -1);
-    for (int i = 1; lines[i] && !found; i++) {
-      char **f = g_strsplit_set(lines[i], " \t", -1);
-      int n = 0;
-      const char *col[4] = {NULL, NULL, NULL, NULL};
-      for (int j = 0; f[j] && n < 4; j++)
-        if (*f[j])
-          col[n++] = f[j];
-      found = n == 4 && strcmp(col[1], "00000000") == 0 &&
-              (strtoul(col[3], NULL, 16) & 1);
-      g_strfreev(f);
-    }
-    g_strfreev(lines);
-    g_free(text);
-  }
-  if (!found &&
-      g_file_get_contents("/proc/net/ipv6_route", &text, NULL, NULL)) {
-    char **lines = g_strsplit(text, "\n", -1);
-    for (int i = 0; lines[i] && !found; i++)
-      found =
-          g_str_has_prefix(lines[i], "00000000000000000000000000000000 00 ") &&
-          !strstr(lines[i], " lo");
-    g_strfreev(lines);
-    g_free(text);
-  }
-  return found;
-}
-
-static gboolean need_online(const char *what) {
-  if (online())
-    return TRUE;
-  char *t = g_strdup_printf("An internet connection is needed to %s", what);
-  GtkAlertDialog *d = gtk_alert_dialog_new("%s", t);
-  gtk_alert_dialog_set_detail(d, "Connect to a network, then try again.");
-  gtk_alert_dialog_show(d, win ? GTK_WINDOW(win) : NULL);
-  g_object_unref(d);
-  g_free(t);
-  return FALSE;
-}
-
 static gboolean wants_cnc(const char *exe) {
   static const char *known[] = {
       "starcraft.exe", "diablo.exe", "warcraft ii bne.exe",
@@ -892,8 +858,11 @@ static void sandbox_args(GPtrArray *a, game *g, const char *cwd) {
   g_free(tmp);
 }
 
+static gboolean have(const char *program);
+
 static GSubprocess *spawn(game *g, char **argv, const char *cwd,
-                          const char *overrides, gboolean log, GError **err) {
+                          const char *overrides, gboolean log, gboolean launch,
+                          GError **err) {
   GSubprocessLauncher *l = g_subprocess_launcher_new(
       log ? G_SUBPROCESS_FLAGS_STDERR_MERGE : G_SUBPROCESS_FLAGS_NONE);
   set_env(l, g, overrides);
@@ -905,6 +874,8 @@ static GSubprocess *spawn(game *g, char **argv, const char *cwd,
     g_free(path);
   }
   GPtrArray *a = g_ptr_array_new_with_free_func(g_free);
+  if (launch && have("tinyhat-run"))
+    args(a, "tinyhat-run", "-n", g->name, NULL);
   if (g_str_has_prefix(argv[0], "wine") &&
       ((g->sandbox && !g->unsandboxed_once) || g->sandboxed_once))
     sandbox_args(a, g, cwd);
@@ -998,7 +969,7 @@ static void step_done(GObject *src, GAsyncResult *res, gpointer user) {
   if (!ok && s->must_succeed) {
     char *log = g_build_filename(busy_game->dir, "log.txt", NULL);
     char *detail = g_strdup_printf("%s\n\nThe output is in %s",
-                                   err ? err->message : "", log);
+                                   failure_text(err), log);
     alert(s->label, detail);
     g_free(detail);
     g_free(log);
@@ -1007,6 +978,10 @@ static void step_done(GObject *src, GAsyncResult *res, gpointer user) {
     stop_steps();
     return;
   }
+  if (!ok && s->argv && g_str_equal(s->argv[0], "winetricks"))
+    alert(s->label, "This did not work. The game is still added, and may run "
+                    "without it. An internet connection is needed for this "
+                    "step.");
   g_clear_error(&err);
   step_free(s);
   run_next();
@@ -1033,7 +1008,7 @@ static void run_next(void) {
     return;
   }
   GError *err = NULL;
-  GSubprocess *p = spawn(busy_game, s->argv, s->cwd, s->overrides, TRUE, &err);
+  GSubprocess *p = spawn(busy_game, s->argv, s->cwd, s->overrides, TRUE, FALSE, &err);
   if (!p) {
     alert(s->label, err->message);
     g_error_free(err);
@@ -2134,7 +2109,7 @@ static void download_done(GObject *src, GAsyncResult *res, gpointer user) {
     } else {
       g_autofree char *detail =
           g_strdup_printf("%s could not be downloaded.\n\n%s", g->name,
-                          err ? err->message : "");
+                          failure_text(err));
       alert("Download failed", detail);
       if (g->fresh)
         discard_game(g);
@@ -2148,7 +2123,7 @@ static void download_done(GObject *src, GAsyncResult *res, gpointer user) {
 static void download_offer(game *g, const offer *o) {
   char *argv[] = {"tinyhat-getgame", "--install", o->title, NULL};
   GError *err = NULL;
-  GSubprocess *p = spawn(g, argv, NULL, NULL, TRUE, &err);
+  GSubprocess *p = spawn(g, argv, NULL, NULL, TRUE, FALSE, &err);
   if (!p) {
     alert("Could not download the game", err->message);
     g_error_free(err);
@@ -2176,11 +2151,6 @@ static void install_offer(const offer *o) {
     alert("This game is already in your Game Library", o->title);
     return;
   }
-  char *what = g_strdup_printf("download %s", o->title);
-  gboolean ok = need_online(what);
-  g_free(what);
-  if (!ok)
-    return;
   game *g = take_gone_game(o->title);
   if (g) {
     g_clear_pointer(&g->exe, g_free);
@@ -2403,8 +2373,6 @@ static void install_wine(void) {
     alert("Please wait", "A game is being installed.");
     return;
   }
-  if (installing && !need_online("install Wine"))
-    return;
   if (!g_spawn_async(NULL, argv, NULL,
                      G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD, NULL,
                      NULL, &pid, &err)) {
@@ -2425,8 +2393,6 @@ static void install_battlenet(void) {
     alert("Please wait", "Another installation is running.");
     return;
   }
-  if (!need_online("install Battle.net"))
-    return;
   game *g = new_game("Battle.net");
   if (!g)
     return;
@@ -2437,6 +2403,8 @@ static void install_battlenet(void) {
   char *cache = cache_dir();
   char *setup = g_build_filename(cache, "Battle.net-Setup.exe", NULL);
   g_mkdir_with_parents(cache, 0755);
+  queue_run("Downloading Battle.net", TRUE, NULL, NULL, "curl", "-fL",
+            "--max-time", "600", "-o", setup, BNET_URL, NULL);
   queue_prefix_setup(g);
   queue_run("Configuring Battle.net", FALSE, NULL, NULL, "wine", "reg", "add",
             "HKCU\\Software\\Wine\\DllOverrides", "/v", "locationapi", "/d", "",
@@ -2447,8 +2415,6 @@ static void install_battlenet(void) {
     queue_run("Setting up DXVK, so Battle.net draws with Vulkan", FALSE, NULL,
               NULL, "setup_dxvk", "install", NULL);
   queue_fn("Configuring Battle.net", bnet_config, NULL);
-  queue_run("Downloading Battle.net", TRUE, NULL, NULL, "curl", "-fL",
-            "--max-time", "600", "-o", setup, BNET_URL, NULL);
   queue_run("Running the Battle.net installer: log in or close the login "
             "window when it appears",
             FALSE, SETUP_OVERRIDES, cache, "wine", setup, NULL);
@@ -2474,11 +2440,6 @@ static void pending_free(pending *p) {
 static void do_install(pending *p) {
   if (busy_game) {
     alert("Please wait", "Another installation is running.");
-    pending_free(p);
-    return;
-  }
-  if (p->extras &&
-      !need_online("install the core fonts and the Visual C++ 6 runtime")) {
     pending_free(p);
     return;
   }
@@ -2978,11 +2939,10 @@ static void play_start(game *g) {
   GSubprocess *p =
       spawn(g, (char **)a->pdata, dir,
             g->cnc ? "winemenubuilder.exe=d;winedbg.exe=d;ddraw=n,b" : NULL,
-            TRUE, &err);
+            TRUE, TRUE, &err);
   g->unsandboxed_once = FALSE;
   g->sandboxed_once = FALSE;
   if (p) {
-    bar_notice("Starting", g->name);
     g->running = TRUE;
     g->stopping = FALSE;
     g->started = g_get_monotonic_time();
@@ -3183,14 +3143,23 @@ static char *dos_game_dir(game *g) {
   return dir;
 }
 
-static gint by_basename(gconstpointer a, gconstpointer b) {
-  return g_ascii_strcasecmp(*(const char *const *)a, *(const char *const *)b);
+static int dos_setup_rank(const char *name) {
+  static const char *starts[] = {"setup",    "setsound", "sndsetup",
+                                 "soundset", "setblast", "sound.",
+                                 "setmain",  "config",   "install"};
+  for (guint i = 0; i < G_N_ELEMENTS(starts); i++)
+    if (g_ascii_strncasecmp(name, starts[i], strlen(starts[i])) == 0)
+      return (int)i;
+  return -1;
+}
+
+static gint by_setup_rank(gconstpointer a, gconstpointer b) {
+  const char *x = *(const char *const *)a, *y = *(const char *const *)b;
+  int d = dos_setup_rank(x) - dos_setup_rank(y);
+  return d ? d : g_ascii_strcasecmp(x, y);
 }
 
 static GPtrArray *dos_setup_programs(const char *dir) {
-  static const char *starts[] = {"setup",    "install", "setsound", "sndsetup",
-                                 "soundset", "sound",   "config",   "setmain",
-                                 "setblast", NULL};
   GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
   GDir *d = dir ? g_dir_open(dir, 0, NULL) : NULL;
   const char *n;
@@ -3199,17 +3168,19 @@ static GPtrArray *dos_setup_programs(const char *dir) {
     gboolean prog = g_str_has_suffix(lower, ".exe") ||
                     g_str_has_suffix(lower, ".com") ||
                     g_str_has_suffix(lower, ".bat");
-    for (int i = 0; prog && starts[i]; i++) {
-      if (g_str_has_prefix(lower, starts[i])) {
+    if (prog && dos_setup_rank(n) >= 0) {
+      char *path = g_build_filename(dir, n, NULL);
+      exe_facts e = exe_inspect(path);
+      if (e.kind != EXE_PE && e.kind != EXE_WIN16)
         g_ptr_array_add(out, g_strdup(n));
-        break;
-      }
+      g_free(e.product);
+      g_free(path);
     }
     g_free(lower);
   }
   if (d)
     g_dir_close(d);
-  g_ptr_array_sort(out, by_basename);
+  g_ptr_array_sort(out, by_setup_rank);
   return out;
 }
 
@@ -3225,6 +3196,27 @@ static void run_dosbox(GtkButton *b, gpointer user) {
     g_error_free(err);
   }
   g_free(dir);
+}
+
+static char *dos_setup_path(game *g) {
+  char *dir = dos_game_dir(g), *path = NULL;
+  GPtrArray *progs = dos_setup_programs(dir);
+  for (guint i = 0; i < progs->len && !path; i++) {
+    path = g_build_filename(dir, g_ptr_array_index(progs, i), NULL);
+    if (g_strcmp0(path, g->exe) == 0)
+      g_clear_pointer(&path, g_free);
+  }
+  g_ptr_array_free(progs, TRUE);
+  g_free(dir);
+  return path;
+}
+
+static void setup_clicked(GtkButton *b, gpointer user) {
+  game *g = find_game(user);
+  char *path = g && !g->running ? dos_setup_path(g) : NULL;
+  if (path)
+    run_dosbox(b, path);
+  g_free(path);
 }
 
 static void dos_prompt(game *g) {
@@ -4000,7 +3992,7 @@ static void open_folder(game *g) {
 static void controllers(game *g) {
   char *argv[] = {"wine", "control", "joy.cpl", NULL};
   GError *err = NULL;
-  GSubprocess *p = spawn(g, argv, NULL, NULL, FALSE, &err);
+  GSubprocess *p = spawn(g, argv, NULL, NULL, FALSE, FALSE, &err);
   if (p)
     g_object_unref(p);
   else {
@@ -4012,7 +4004,7 @@ static void controllers(game *g) {
 static void winecfg(game *g) {
   char *argv[] = {"winecfg", NULL};
   GError *err = NULL;
-  GSubprocess *p = spawn(g, argv, NULL, NULL, FALSE, &err);
+  GSubprocess *p = spawn(g, argv, NULL, NULL, FALSE, FALSE, &err);
   if (p)
     g_object_unref(p);
   else {
@@ -4324,10 +4316,16 @@ static GtkWidget *make_card(game *g) {
   gboolean busy = installing(g);
   GtkWidget *play = gtk_button_new();
   g->play = play;
+  g->setup = gtk_button_new_with_label("Setup");
+  gtk_widget_set_tooltip_text(
+      g->setup, "Choose the sound card and other settings of this game");
+  g_signal_connect_data(g->setup, "clicked", G_CALLBACK(setup_clicked),
+                        g_strdup(g->id), free_id, 0);
   update_play(g);
   g_signal_connect_data(play, "clicked", G_CALLBACK(play_clicked),
                         g_strdup(g->id), free_id, 0);
   gtk_box_append(GTK_BOX(row), play);
+  gtk_box_append(GTK_BOX(row), g->setup);
   GMenu *m = g_menu_new();
   if (is_wine_game(g))
     menu_item(m, g->sandbox ? "Play without sandbox" : "Play in sandbox",
@@ -4376,6 +4374,10 @@ static void update_play(game *g) {
                                             : g->running ? "Stop"
                                                          : "Play");
   gtk_widget_set_sensitive(g->play, !busy);
+  char *setup = dos_setup_path(g);
+  gtk_widget_set_visible(g->setup, setup && !busy);
+  gtk_widget_set_sensitive(g->setup, !g->running);
+  g_free(setup);
   if (g->timelabel) {
     char *when = play_time(g);
     gtk_label_set_text(GTK_LABEL(g->timelabel), when);
@@ -4740,7 +4742,7 @@ static int play_game(const char *id) {
   GSubprocess *p =
       spawn(g, (char **)a->pdata, dir,
             g->cnc ? "winemenubuilder.exe=d;winedbg.exe=d;ddraw=n,b" : NULL,
-            FALSE, &err);
+            FALSE, TRUE, &err);
   g_free(dir);
   g_ptr_array_free(a, TRUE);
   if (!p) {

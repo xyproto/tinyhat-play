@@ -13,6 +13,7 @@ void rom_name_clear(rom_name *n);
 
 const char *rom_platform_label(const char *platform);
 const char *rom_platform_of_file(const char *path);
+const char *rom_platform_of_folder(const char *name);
 gboolean rom_name_is_vague(const char *name);
 gboolean rom_content_ok(const char *path);
 
